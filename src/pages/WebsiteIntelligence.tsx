@@ -1,4 +1,6 @@
-import { useState } from 'react'
+import { useState, useRef } from 'react'
+import { useSearchParams } from 'react-router-dom'
+import { latestReports, retryKind, auditIssue, type AuditSummary } from '@/lib/workspaceStatus'
 import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query'
 import { Card } from '@/components/ui/Card'
 import { Badge } from '@/components/ui/Badge'
@@ -8,7 +10,7 @@ import { analyzeWebsite, retryVisualReview } from '@/lib/websiteAnalysis'
 import { exportWebsiteAnalysisPdf } from '@/lib/exportPdf'
 import { toast } from 'sonner'
 import { format } from 'date-fns'
-import { Globe, AlertCircle, Clock, Loader2, Search, X, Download, Copy, RotateCw } from 'lucide-react'
+import { Globe, Loader2, Search, X, Download, Copy, RotateCw } from 'lucide-react'
 import { useAccessibleDialog } from '@/hooks/useAccessibleDialog'
 import { VisualReviewPanel } from '@/components/website-intelligence/VisualReviewPanel'
 import { ensureWebsiteProspect } from '@/lib/websiteProspects'
@@ -90,6 +92,12 @@ export function WebsiteIntelligencePage() {
   const queryClient = useQueryClient()
   const [url, setUrl] = useState('')
   const [analysisSearch, setAnalysisSearch] = useState('')
+  const [params, setParams] = useSearchParams()
+  const filter = params.get('filter') || 'latest'
+  const [limit, setLimit] = useState(15)
+  const [progress, setProgress] = useState<{ current: number; total: number; site: string } | null>(null)
+  const [feedback, setFeedback] = useState<{ site: string; message: string; ok: boolean }[]>([])
+  const stop = useRef(false)
   const [lastResult, setLastResult] = useState<any>(null)
   const [selected, setSelected] = useState<any>(null)
   const selectedDialogRef = useAccessibleDialog<HTMLDivElement>(!!selected, () => setSelected(null))
@@ -117,18 +125,6 @@ export function WebsiteIntelligencePage() {
     },
   })
 
-  const retryVisual = useMutation({
-    mutationFn: retryVisualReview,
-    onSuccess: async (record: any) => {
-      if (selected?.id === record.id) setSelected({ ...selected, ...record })
-      if (lastResult?.record?.id === record.id) setLastResult({ ...lastResult, record, overallScore: record.overall_score })
-      await Promise.all([queryClient.invalidateQueries({ queryKey: ['/website-analyses'] }),
-        queryClient.invalidateQueries({ queryKey: ['growth-center'] })])
-      toast.success('Visual review and website score refreshed')
-    },
-    onError: (error: Error) => toast.error(error.message),
-  })
-
   const mutation = useMutation({
     mutationFn: async (input: { url: string; prospectId?: string | null; reanalyze?: boolean }) => {
       const prospect = await ensureWebsiteProspect(input.url, input.prospectId)
@@ -149,6 +145,8 @@ export function WebsiteIntelligencePage() {
       setLastResult(result)
       void queryClient.invalidateQueries({ queryKey: ['/website-analyses'] })
       void queryClient.invalidateQueries({ queryKey: ['/prospects'] })
+      void queryClient.invalidateQueries({ queryKey: ['/dashboard/audit-snapshot'] })
+      void queryClient.invalidateQueries({ queryKey: ['growth-center'] })
       toast.success(input.reanalyze
         ? 'Website analysis refreshed'
         : result.prospectCreated
@@ -201,12 +199,53 @@ export function WebsiteIntelligencePage() {
         evidence: finding.display_value || finding.evidence,
       })),
   ]
+  const busy = mutation.isPending || !!progress
+  const history = (analyses ?? []) as Array<AuditSummary & { prospect?: { business_name?: string } }>
+  const latest = latestReports(history)
+  const groups = [
+    { id: 'latest', label: 'Latest', rows: latest },
+    { id: 'technical', label: 'Technical failures', rows: latest.filter(r => retryKind(r) === 'technical') },
+    { id: 'visual', label: 'Visual failures', rows: latest.filter(r => retryKind(r) === 'visual') },
+    { id: 'history', label: 'All reports', rows: history },
+  ]
+  const activeGroup = groups.find(g => g.id === filter) || groups[0]
   const normalizedAnalysisSearch = analysisSearch.trim().toLowerCase()
-  const filteredAnalyses = (analyses ?? []).filter((analysis: any) => {
-    if (!normalizedAnalysisSearch) return true
-    const searchableText = `${analysis.website_url ?? ''} ${analysis.prospect?.business_name ?? ''}`.toLowerCase()
-    return searchableText.includes(normalizedAnalysisSearch)
-  })
+  const filteredAnalyses = activeGroup.rows.filter(row =>
+    [row.website_url, row.prospect?.business_name].some(value => value?.toLowerCase().includes(normalizedAnalysisSearch)))
+  const canRetry = (row: AuditSummary) => retryKind(row) === 'technical' ||
+    (retryKind(row) === 'visual' && !!row.analysis_details?.screenshot_review?.pages?.some(p => p.image_path))
+  const queue = filteredAnalyses.filter(canRetry)
+  const runRetries = async (items: AuditSummary[]) => {
+    if (busy || historyError || !items.length) return
+    const batch = items.filter(canRetry)
+    if (batch.length > 1 && !window.confirm(`Retry ${batch.length} failed ${filter === 'visual' ? 'visual reviews using the saved screenshots' : 'technical audits'}? This uses the configured provider quota. Prospect details will stay unchanged.`)) return
+    stop.current = false
+    setFeedback([])
+    try {
+      for (const [index, row] of batch.entries()) {
+        if (stop.current) break
+        const visual = retryKind(row) === 'visual'
+        setProgress({ current: index + 1, total: batch.length, site: row.website_url })
+        try {
+          const record = visual ? await retryVisualReview(row.id) :
+            (await analyzeWebsite(row.website_url, row.prospect_id, false, undefined, false)).record
+          if (lastResult?.record?.id === row.id && visual) setLastResult({ ...lastResult, record, overallScore: record.overall_score })
+          const message = visual ? (record.analysis_details?.visual_audit?.status === 'partial' ? 'Partial visual review saved' : 'Visual review saved') :
+            (record.overall_score == null ? 'Partial report saved without a score' : 'Technical audit saved')
+          setFeedback(old => [...old, { site: row.website_url, message, ok: true }])
+        } catch (error) {
+          const detail = error instanceof Error ? error.message : ''
+          const message = visual && detail ? detail : auditIssue(detail)
+          setFeedback(old => [...old, { site: row.website_url, message, ok: false }])
+          if (/no available credit|rate limit|rejected its API key/i.test(detail)) break
+        }
+      }
+    } finally {
+      await Promise.all(['/website-analyses', '/dashboard/audit-snapshot', 'growth-center'].map(key =>
+        queryClient.invalidateQueries({ queryKey: [key] })))
+      setProgress(null)
+    }
+  }
 
   if (isLoading) {
     return (
@@ -222,7 +261,7 @@ export function WebsiteIntelligencePage() {
     <div className="space-y-6">
       <div>
         <h1 className="text-2xl font-bold text-slate-800">{localStorage.getItem('arlotech-login-mode') === 'blacksite' ? 'SURFACE RECON' : 'Website Intelligence'}</h1>
-        <p className="text-sm text-slate-500 mt-1">Website findings and practical recommendations from Arlotech Digital Solutions.</p>
+        <p className="text-sm text-slate-500 mt-1">Analyze a website or review saved technical and visual reports.</p>
       </div>
 
       <Card className="p-6">
@@ -230,11 +269,11 @@ export function WebsiteIntelligencePage() {
           <input
             value={url}
             onChange={(e) => setUrl(e.target.value)}
-            placeholder="https://example.com"
-            className="flex-1"
-            disabled={mutation.isPending || retryVisual.isPending}
+            aria-label="Website address" placeholder="https://example.com"
+            className="min-w-0 flex-1 px-3 py-2"
+            disabled={busy}
           />
-          <Button type="submit" disabled={mutation.isPending || !url.trim()}>
+          <Button type="submit" disabled={busy || !url.trim()}>
             {mutation.isPending ? (
               <>
                 <Loader2 className="h-4 w-4 animate-spin" />
@@ -249,10 +288,10 @@ export function WebsiteIntelligencePage() {
           </Button>
         </form>
         <p className="mt-3 text-xs text-slate-500">
-          Visual review is included automatically for the homepage and up to three same-site pages.
+          A new analysis checks the homepage and up to three linked pages.
         </p>
         <p className="mt-1 text-xs text-slate-500">
-          Website analyses are linked to an existing prospect when the domain matches, or added as a new prospect with an unverified domain-based name.
+          New domains create a prospect. Existing domains stay linked to their prospect.
         </p>
         {mutation.isError && (
           <p className="mt-3 text-sm text-red-600">
@@ -416,133 +455,72 @@ export function WebsiteIntelligencePage() {
         </div>
       )}
       <section aria-labelledby="past-website-analyses-heading" className="space-y-4">
-        <div className="flex flex-col gap-3 sm:flex-row sm:items-end sm:justify-between">
-          <div>
-            <h2 id="past-website-analyses-heading" className="text-lg font-semibold text-slate-800">Past website analyses</h2>
-            <p className="mt-1 text-sm text-slate-500">These saved reports are history, not new analyses. Search by website address or business name.</p>
-          </div>
-          <label className="relative block w-full sm:max-w-sm">
-            <span className="sr-only">Search past website analyses</span>
-            <Search aria-hidden="true" className="pointer-events-none absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-slate-400" />
-            <input
-              type="search"
-              value={analysisSearch}
-              onChange={(event) => setAnalysisSearch(event.target.value)}
-              placeholder="Search past analyses..."
-              className="w-full rounded-lg border border-slate-300 py-2 pl-9 pr-3 text-sm focus:border-arlotech focus:outline-none focus:ring-2 focus:ring-arlotech/20"
-            />
-          </label>
+        <div className="work-heading">
+          <div><h2 id="past-website-analyses-heading">Audit history</h2><p>Latest shows the most recent report for each prospect.</p></div>
+          <label className="work-search"><Search size={16}/><input type="search" aria-label="Search past website analyses"
+            placeholder="Search site or business" value={analysisSearch} onChange={e => {setAnalysisSearch(e.target.value);setLimit(15)}}/></label>
         </div>
-        <p aria-live="polite" className="text-xs text-slate-500">
-          {historyError && !analyses ? 'History unavailable' : <>Showing {filteredAnalyses.length} of {analyses?.length ?? 0} saved reports.</>}
-        </p>
-
-        <div className="grid grid-cols-1 gap-4 sm:grid-cols-2 lg:grid-cols-3">
-          {filteredAnalyses.length > 0 ? filteredAnalyses.map((analysis: any) => (
-            <article
-              key={analysis.id}
-              className="rounded-xl border border-slate-200 bg-white p-5 text-left shadow-sm transition-shadow hover:shadow-md"
-            >
-            <button
-              type="button"
-              onClick={() => setSelected(analysis)}
-              aria-label={`View website analysis for ${analysis.website_url}`}
-              className="w-full cursor-pointer rounded text-left focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-arlotech"
-            >
-              <div className="flex items-start justify-between mb-3">
-                <div className="flex items-center gap-2">
-                  <Globe className="h-5 w-5 text-arlotech" />
-                  <span className="text-sm font-medium text-slate-700 truncate max-w-[180px]">{analysis.website_url}</span>
-                </div>
-                <Badge variant="default">{analysis.analysis_status}</Badge>
-              </div>
-
-              {analysis.overall_score !== null && (
-                <div className="mb-3">
-                  <div className="flex justify-between text-sm text-slate-600 mb-1">
-                    <span>{websiteScoreDisplay(analysis).label}</span>
-                    <span>{websiteScoreDisplay(analysis).score}/100</span>
-                  </div>
-                  <div className="h-2 rounded-full bg-slate-100">
-                    <div
-                      className={`h-2 rounded-full ${(websiteScoreDisplay(analysis).score ?? 0) >= 70 ? 'bg-green-500' : (websiteScoreDisplay(analysis).score ?? 0) >= 40 ? 'bg-amber-500' : 'bg-red-500'}`}
-                      style={{ width: `${(websiteScoreDisplay(analysis).score ?? 0) * 1.0}%` }}
-                    />
-                  </div>
-                  {websiteScoreDisplay(analysis).isUnified && websiteScoreDisplay(analysis).provisional && (
-                    <p className="mt-1 text-xs text-amber-700">Some scoring categories were unavailable; this score is provisional.</p>
-                  )}
-                </div>
-              )}
-              {analysis.overall_score === null && (
-                <p className="mb-3 text-xs text-amber-700">
-                  {websiteScoreDisplay(analysis).isUnified
-                    ? 'A score is unavailable because none of the scoring categories returned a valid result.'
-                    : 'Technical score unavailable; one or more category scores were not returned.'}
-                </p>
-              )}
-
-              {analysis.category_scores && (
-                <div className="mb-3 grid grid-cols-2 gap-1 text-xs text-slate-500">
-                  {Object.entries(analysis.category_scores).map(([k, v]) => (
-                    <div key={k} className="flex justify-between">
-                      <span>{k.replace(/-/g, ' ')}</span>
-                      <span className="font-medium text-slate-700">{String(v ?? 'Unavailable')}</span>
-                    </div>
-                  ))}
-                </div>
-              )}
-
-              <div className="flex items-center gap-2 text-xs text-slate-500 mb-3">
-                <Clock className="h-3 w-3" />
-                {analysis.analysis_provider || 'Custom'} • {format(new Date(analysis.analyzed_at), 'MMM d')}
-              </div>
-
-              <div className="flex items-center gap-2 text-xs text-slate-500">
-                <AlertCircle className="h-3 w-3" />
-                {analysis.findings?.length ?? 0} findings • {analysis.positive_observations?.length ?? 0} positives
-              </div>
+        {history && <nav aria-label="Audit filters" className="work-switch audit-switch">
+          {groups.map(g => <button key={g.id} aria-pressed={activeGroup.id === g.id} disabled={!!progress}
+            onClick={() => {setParams({ filter: g.id }, { replace: true });setLimit(15);setFeedback([])}}>
+            {g.label}<span>{analyses ? g.rows.length : '—'}</span>
+          </button>)}
+        </nav>}
+        <div className="work-heading">
+          <small aria-live="polite">{historyError && !analyses ? 'History unavailable' : `Showing ${Math.min(limit, filteredAnalyses.length)} of ${filteredAnalyses.length} reports`}</small>
+          {['technical','visual'].includes(filter) && queue.length > 1 && <button type="button" className="work-quiet"
+            disabled={busy || !!historyError} onClick={() => void runRetries(queue)}><RotateCw size={14}/>Retry {queue.length} failed {filter === 'visual' ? 'reviews' : 'audits'}</button>}
+        </div>
+        {(progress || feedback.length > 0) && <div className="work-panel audit-feedback" role="status">
+          <div className="work-heading">
+            <strong>{progress ? `Checking ${progress.current} of ${progress.total} · ${progress.site}` :
+              `${feedback.length} checked · ${feedback.filter(f=>f.ok).length} saved · ${feedback.filter(f=>!f.ok).length} still failed`}</strong>
+            <button className="work-link" onClick={() => { if (progress) { stop.current = true; toast.info('Stopping after the current check') } else setFeedback([]) }}>
+              {progress ? 'Stop after this check' : 'Dismiss'}
             </button>
-            {analysis.analysis_status === 'failed' && (
-              <p className="mt-2 break-words text-xs text-red-700">{analysis.error_message || 'Website analysis failed. Check the URL and retry.'}</p>
-            )}
-            {analysis.analysis_details?.visual_audit?.status === 'failed' && (
-              <div className="mt-2 rounded-lg bg-amber-50 p-3 text-xs text-amber-950">
-                <p>Visual review failed. The technical report is still available.</p>
-                {analysis.analysis_details?.screenshot_review?.pages?.some((page: { image_path?: string }) => page.image_path) &&
-                  <Button className="mt-2" size="sm" variant="secondary"
-                    onClick={() => retryVisual.mutate(analysis.id)} disabled={retryVisual.isPending || mutation.isPending}>
-                    {retryVisual.isPending && retryVisual.variables === analysis.id ? 'Retrying…' : 'Retry visual review only'}
-                  </Button>}
+          </div>
+          {feedback.map((item,i) => <p key={i} data-success={item.ok}>{item.site} · {item.message}</p>)}
+        </div>}
+        <div className="audit-list">
+          {filteredAnalyses.slice(0,limit).map((analysis: any) => {
+            const kind = retryKind(analysis)
+            const score = websiteScoreDisplay(analysis)
+            const visual = analysis.analysis_details?.visual_audit
+            const date = analysis.analyzed_at || analysis.created_at
+            const host = analysis.website_url?.replace(/^https?:\/\//i, '').replace(/\/$/, '')
+            const action = canRetry(analysis)
+            const working = progress?.site === analysis.website_url || (mutation.isPending && mutation.variables?.url === analysis.website_url)
+            return <article key={analysis.id} className="audit-row">
+              <button className="audit-site" type="button" aria-label={`View website analysis for ${analysis.website_url}`} onClick={() => setSelected(analysis)}>
+                <span className="audit-icon"><Globe size={18}/></span>
+                <span><strong>{analysis.prospect?.business_name || host}</strong>
+                  <small>{analysis.prospect?.business_name && host + ' · '}{date && format(new Date(date), 'd MMM yyyy')}</small>
+                  {kind === 'technical' && analysis.analysis_details?.technical_retry?.checked_at && <small>Retried {format(new Date(analysis.analysis_details.technical_retry.checked_at), 'd MMM yyyy')}</small>}
+                  {kind === 'technical' && <small className="audit-reason">{auditIssue(analysis.analysis_details?.technical_retry?.reason || analysis.error_message)}</small>}
+                  {kind === 'visual' && <small className="audit-reason">{action ? 'Saved screenshots available' : 'Re-analyze to collect new screenshots'}</small>}
+                </span>
+              </button>
+              <div className="audit-state">
+                <span data-kind={kind || 'ok'}>{kind === 'technical' ? 'Technical failure' : kind === 'visual' ? 'Visual failure' : analysis.analysis_status}</span>
+                <small>{visual?.analyzed_at ? 'Visual · ' + format(new Date(visual.analyzed_at), 'd MMM yyyy') :
+                  analysis.analysis_status === 'completed' ? (analysis.findings?.length || 0) + ' findings' : 'No report'}</small>
               </div>
-            )}
-            <Button
-              variant="secondary"
-              size="sm"
-              className="mt-4 w-full"
-              onClick={() => mutation.mutate({
-                url: analysis.website_url,
-                prospectId: analysis.prospect_id,
-                reanalyze: true,
-              })}
-              disabled={mutation.isPending || retryVisual.isPending}
-            >
-              {mutation.isPending
-                ? <Loader2 className="h-4 w-4 animate-spin" />
-                : <RotateCw className="h-4 w-4" />}
-              {mutation.isPending ? 'Analyzing website...' : 'Re-analyze website'}
-            </Button>
+              <div className="audit-score"><strong>{score.score ?? '—'}</strong><small>{score.score == null ? 'No score' : score.provisional ? 'Provisional' : 'Score / 100'}</small></div>
+              <div className="audit-actions">
+                <button className="work-link" onClick={() => setSelected(analysis)}>View</button>
+                <button type="button" className="work-quiet" disabled={busy || (!!historyError && action)}
+                  onClick={() => action ? void runRetries([analysis]) : mutation.mutate({ url: analysis.website_url, prospectId: analysis.prospect_id, reanalyze: true })}>
+                  {working ? <Loader2 size={14} className="animate-spin"/> : <RotateCw size={14}/>}
+                  {working ? 'Checking…' : action ? (kind === 'visual' ? 'Retry visual review only' : 'Retry technical audit') : 'Re-analyze website'}
+                </button>
+              </div>
             </article>
-          )) : historyError ? null : (
-            <div className="col-span-full rounded-xl border border-dashed border-slate-300 bg-white px-4 py-10 text-center">
-              <p className="text-sm text-slate-500">
-                {normalizedAnalysisSearch
-                  ? `No saved website analyses match "${analysisSearch.trim()}".`
-                  : 'No past website analyses yet. Enter a website URL above to analyze one website.'}
-              </p>
-            </div>
-          )}
+          })}
+          {!filteredAnalyses.length && !historyError && <div className="work-panel text-center text-sm">
+            {normalizedAnalysisSearch ? 'No reports match this search.' : filter === 'visual' || filter === 'technical' ? 'No current failures in this category.' : 'No saved reports yet. Analyze a website to get started.'}
+          </div>}
         </div>
+        {limit < filteredAnalyses.length && <button type="button" className="work-quiet w-full" onClick={() => setLimit(n => n+15)}>Show more reports</button>}
       </section>
 
       {selected && (
@@ -567,14 +545,14 @@ export function WebsiteIntelligencePage() {
                     prospectId: selected.prospect_id,
                     reanalyze: true,
                   })}
-                  disabled={mutation.isPending || retryVisual.isPending}
+                  disabled={busy}
                 >
                   {mutation.isPending ? <Loader2 className="h-4 w-4 animate-spin" /> : <RotateCw className="h-4 w-4" />}
                   {mutation.isPending ? 'Analyzing...' : 'Re-analyze'}
                 </Button>
-                <Button variant="secondary" size="sm" onClick={() => handleCopyReport(selected)}><Copy className="h-4 w-4" /></Button>
-                <Button variant="secondary" size="sm" onClick={() => handleDownloadReport(selected)}><Download className="h-4 w-4" /></Button>
-                <button type="button" onClick={() => setSelected(null)} className="p-1 text-slate-500 hover:text-slate-700"><X className="h-5 w-5" /></button>
+                <Button variant="secondary" size="sm" ariaLabel="Copy report" onClick={() => handleCopyReport(selected)}><Copy className="h-4 w-4" /></Button>
+                <Button variant="secondary" size="sm" ariaLabel="Download report" onClick={() => handleDownloadReport(selected)}><Download className="h-4 w-4" /></Button>
+                <button type="button" onClick={() => setSelected(null)} aria-label="Close report" className="p-1 text-slate-500 hover:text-slate-700"><X className="h-5 w-5" /></button>
               </div>
             </div>
 

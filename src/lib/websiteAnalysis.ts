@@ -1,3 +1,4 @@
+import { changedAuditDestination } from '@/lib/workspaceStatus'
 import { supabase, getCurrentUserId } from '@/lib/supabase'
 import { lighthouseRecommendation } from '@/lib/lighthouseRecommendations'
 import {
@@ -246,6 +247,7 @@ export async function analyzeWebsite(
   prospectId: string | null = null,
   includeVisualReview = false,
   extractedContent?: ExtractedContent,
+  updateProspect = true,
 ) {
   const userId = await getCurrentUserId()
 
@@ -299,6 +301,9 @@ export async function analyzeWebsite(
     throw new Error(
       `Website analysis could not access the site. Content extraction failed: ${contentExtractionError}; PageSpeed desktop failed: ${desktopError}; PageSpeed mobile failed: ${mobileError}`,
     )
+  }
+  if (changedAuditDestination(url, pagespeed.id) || changedAuditDestination(url, content.finalUrl)) {
+    throw new Error('The website redirects to a different domain. Confirm the business website before saving an audit.')
   }
   const websiteContext = await websiteContextPromise
 
@@ -584,7 +589,7 @@ export async function analyzeWebsite(
   let contactUpdateError: string | undefined
   let detectedBusinessCategory: string | undefined
   let categoryUpdateError: string | undefined
-  if (prospectId) {
+  if (prospectId && updateProspect) {
     try {
       await refreshProspectContactsFromWebsite(prospectId, userId, content.contacts, content.location)
     } catch (error) {
@@ -789,7 +794,14 @@ export async function retryVisualReview(auditId: string) {
     'analyze-website-visuals', { body: { audit_id: auditId } },
   )
   if (error || !data?.visual_audit) {
-    throw new Error(data?.error || 'Visual review failed. Check the stored screenshots and vision service.')
+    const response = (error as { context?: Response } | null)?.context
+    const detail = await response?.json().catch(() => null)
+    const message = detail?.error || data?.error || error?.message || ''
+    if (/failed \(401\)|invalid_api_key/i.test(message)) throw new Error('The visual review provider rejected its API key. Check the server configuration.')
+    if (/insufficient_quota|billing|credits/i.test(message)) throw new Error('The visual review provider has no available credit.')
+    if (/429|rate.limit/i.test(message)) throw new Error('Visual review rate limit reached. Try again later.')
+    if (/screenshot/i.test(message)) throw new Error('The saved screenshots are unavailable. Run a new analysis.')
+    throw new Error('The visual review could not finish. The saved technical report is unchanged.')
   }
   return reloadVisualScore(auditId, userId)
 }

@@ -101,11 +101,16 @@ export function VisualReviewPanel({ audit, visualAudit }: { audit?: ScreenshotRe
         <div className="space-y-3 rounded-lg bg-slate-50 p-4">
           <div className="flex flex-wrap items-center justify-between gap-3">
             <div>
-              <p className="text-xs font-semibold uppercase tracking-wide text-slate-500">AI visual score</p>
+              <p className="text-xs font-semibold uppercase tracking-wide text-slate-500">{visualAudit.review_method === 'direct_screenshot_review' ? 'Direct screenshot review' : 'AI visual score'}</p>
               <p className="text-3xl font-semibold text-slate-900">{visualAudit.visual_score}<span className="text-base text-slate-400">/100</span></p>
             </div>
             <Badge variant={visualAudit.status === 'completed' ? 'success' : 'warning'}>{visualAudit.status === 'completed' ? 'Analysis complete' : 'Partial analysis'}</Badge>
           </div>
+          {visualAudit.review_method === 'direct_screenshot_review' && (
+            <p className="text-xs text-slate-600">
+              ChatGPT reviewed {visualAudit.screenshot_coverage?.inspected} saved screenshots after automatic review failed authentication. This review covers appearance only.
+            </p>
+          )}
           <p className="text-sm text-slate-700">{visualAudit.assessment?.summary}</p>
           <p className="text-xs text-slate-500">{visualAudit.score_explanation}</p>
           <div className="space-y-2">

@@ -110,7 +110,7 @@ export function Sidebar({
           </button>
         </div>
 
-        <div className="sidebar-section-label">{blacksite ? 'OPERATIONAL SECTORS' : 'SYSTEM NAVIGATION'}</div>
+        <div className="sidebar-section-label">{blacksite ? 'OPERATIONAL SECTORS' : 'WORKSPACE'}</div>
         <div className="sidebar-nav flex-1 py-2 px-3 space-y-1 overflow-y-auto">
           {navItems.map((item) => (
             <div key={item.path}>
@@ -142,7 +142,7 @@ export function Sidebar({
         </div>
 
         <div className="sidebar-footer p-4 border-t border-slate-200">
-          <div className="sidebar-node"><Radio size={14} /><span><strong>{blacksite ? 'GHOST NODE 09' : 'NODE 01'}</strong><small>{blacksite ? 'SIGNAL OBFUSCATED' : 'CONNECTION SECURE'}</small></span><i /></div>
+          {blacksite && <div className="sidebar-node"><Radio size={14} /><span><strong>GHOST NODE 09</strong><small>SIGNAL OBFUSCATED</small></span><i /></div>}
           {signOutError && (
             <p className="mb-2 text-xs text-red-600" role="alert">
               {signOutError}

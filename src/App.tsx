@@ -1,5 +1,6 @@
+import { useLocalDay } from '@/hooks/useLocalDay'
 import { Toaster } from 'sonner'
-import { lazy, Suspense, useEffect, useState } from 'react'
+import { lazy, Suspense, useEffect, useState, useRef } from 'react'
 import {
   BrowserRouter,
   Navigate,
@@ -139,9 +140,14 @@ function PrivateRoute({ children }: { children: React.ReactNode }) {
 }
 
 function AppShell() {
+  const today = useLocalDay()
   const [mobileOpen, setMobileOpen] = useState(false)
   const [moreOpen, setMoreOpen] = useState(false)
   const location = useLocation()
+  const workspace = useRef<HTMLDivElement>(null)
+  useEffect(() => {
+    workspace.current?.scrollTo({ top: 0, behavior: 'instant' })
+  }, [location.pathname])
   const morePanelRef = useAccessibleDialog<HTMLElement>(moreOpen, () => setMoreOpen(false), true)
   const [blacksite, setBlacksite] = useState(() => {
     try { return localStorage.getItem('arlotech-login-mode') === 'blacksite' } catch { return false }
@@ -224,11 +230,12 @@ function AppShell() {
               className="topbar-logo-image"
             />
           </span>
-          <div className="topbar-system-status"><span className="status-live-dot" /> <span>{blacksite ? 'UPLINK ESTABLISHED' : 'WORKSPACE ONLINE'}</span><span className="topbar-divider">/</span><span className="topbar-clock">{blacksite ? 'TRACE NULL // UPLINK LIVE' : 'OUTREACH CONSOLE'}</span></div>
+          {blacksite ? <div className="topbar-system-status"><span className="status-live-dot" /> UPLINK ESTABLISHED</div> :
+            <div className="workspace-date"><CalendarClock size={16}/>{today.toLocaleDateString('en-GB', { weekday:'short', day:'numeric', month:'short', year:'numeric' })}</div>}
           <NotificationCenter className="topbar-notification-center" />
-          <div className="topbar-mark" aria-hidden="true">{blacksite ? <RadioTower size={18} /> : <Activity size={18} />}<span>{blacksite ? 'NODE 09' : 'AOI'}</span></div>
+          {blacksite && <div className="topbar-mark" aria-hidden="true"><RadioTower size={18} /><span>NODE 09</span></div>}
         </header>
-        <div className="min-w-0 flex-1 overflow-auto">
+        <div ref={workspace} className="min-w-0 flex-1 overflow-auto">
           {blacksite && <div className="blacksite-command-ribbon"><span><Crosshair size={13}/> {activeBlacksiteCopy.title}</span><span><DatabaseZap size={13}/> {activeBlacksiteCopy.sub}</span><span className="ribbon-trace">TRACE ROUTE // MASKED</span></div>}
           <main className="app-main min-h-full p-4 pb-24 lg:p-7">
             <Suspense fallback={<PageLoading />}>

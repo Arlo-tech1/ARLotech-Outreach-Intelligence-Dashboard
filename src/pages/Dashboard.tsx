@@ -1,7 +1,12 @@
+import { useLocalDay } from '@/hooks/useLocalDay'
+import { format } from 'date-fns'
 import { useQuery } from '@tanstack/react-query'
 import { useNavigate } from 'react-router-dom'
 import { Card } from '@/components/ui/Card'
-import { MetricCard } from '@/components/dashboard/MetricCard'
+import { useState } from 'react'
+import { ArrowUpRight, ArrowRight, Users, Mail, MessageCircle, UserCheck, Download, Plus, Globe, Clock, AlertCircle, ChevronRight } from 'lucide-react'
+import { loadPages } from '@/lib/pages'
+import { latestReports, retryKind, deliverySummary, type AuditSummary } from '@/lib/workspaceStatus'
 import { ActivityFeed } from '@/components/dashboard/ActivityFeed'
 import { ProspectTable } from '@/components/dashboard/ProspectTable'
 import { getCurrentUserId, supabase } from '@/lib/supabase'
@@ -10,7 +15,8 @@ import { toast } from 'sonner'
 import { exportDashboardPdf } from '@/lib/exportPdf'
 import { calculateReplyRate, type EmailMetricMessage } from '@/lib/emailMetrics'
 
-type DashboardAuditRow = {
+type DashboardAuditRow = AuditSummary & {
+  visual_status?: string | null
   id: string
   overall_score: number | null
   analyzed_at: string | null
@@ -18,7 +24,9 @@ type DashboardAuditRow = {
 }
 
 export function DashboardPage() {
+  const today = useLocalDay()
   const navigate = useNavigate()
+  const [period, setPeriod] = useState(30)
   const blacksite = (() => {
     try {
       return localStorage.getItem('arlotech-login-mode') === 'blacksite'
@@ -41,7 +49,7 @@ export function DashboardPage() {
         { count: receivedReplies, error: repliesError },
         { count: followUpsDue, error: followUpsError },
         { data: statusRows, error: statusError },
-        { data: replyRateMessages, error: replyRateError },
+        messageHistory,
       ] = await Promise.all([
         supabase.from('prospects').select('id', { count: 'exact', head: true }).eq('user_id', userId),
         supabase
@@ -62,21 +70,23 @@ export function DashboardPage() {
           .eq('direction', 'inbound'),
         supabase.from('follow_up_sequences').select('id', { count: 'exact', head: true }).eq('user_id', userId).eq('status', 'Active').lte('next_action_at', new Date().toISOString()),
         supabase.from('prospects').select('status').eq('user_id', userId),
-        supabase.from('email_messages').select('direction,status,thread_id,prospect_id,recipient_email,sender_email').eq('user_id', userId),
+        loadPages<EmailMetricMessage & { id: string; sent_at: string | null }>((a,b) => supabase.from('email_messages')
+          .select('id,direction,status,thread_id,prospect_id,recipient_email,sender_email,sent_at').eq('user_id',userId).order('id').range(a,b)),
       ])
-      const queryError = prospectsError || contactedError || sentError || repliesError || followUpsError || statusError || replyRateError
+      const queryError = prospectsError || contactedError || sentError || repliesError || followUpsError || statusError
       if (queryError) throw queryError
       return {
         total_prospects: totalProspects ?? 0,
         prospects_contacted: contactedProspects ?? 0,
         emails_sent: sentEmails ?? 0,
-        reply_rate: calculateReplyRate((replyRateMessages || []) as EmailMetricMessage[]),
+        reply_rate: calculateReplyRate(messageHistory),
+        delivery: deliverySummary(messageHistory),
         replies_received: receivedReplies ?? 0,
         interested_prospects: (statusRows || []).filter((row: { status: string }) => row.status === 'Interested').length,
         follow_ups_due: followUpsDue ?? 0,
         meetings_booked: (statusRows || []).filter((row: { status: string }) => row.status === 'Meeting Booked').length,
         clients_won: (statusRows || []).filter((row: { status: string }) => row.status === 'Won').length,
-      } satisfies DashboardMetrics
+      } satisfies DashboardMetrics & { delivery: ReturnType<typeof deliverySummary> }
     },
   })
 
@@ -102,18 +112,17 @@ export function DashboardPage() {
     queryKey: ['/dashboard/audit-snapshot'],
     queryFn: async () => {
       const userId = await getCurrentUserId()
-      const { data, count, error } = await supabase
-        .from('website_analyses')
-        .select('id, overall_score, analyzed_at, analysis_status', { count: 'exact' })
-        .eq('user_id', userId)
-        .eq('analysis_status', 'completed')
-        .order('analyzed_at', { ascending: false, nullsFirst: false })
-        .limit(100)
-      if (error) throw error
-      const auditRows = (data || []) as DashboardAuditRow[]
+      const records = await loadPages<DashboardAuditRow>((a,b) => supabase.from('website_analyses')
+        .select('id,prospect_id,website_url,overall_score,analyzed_at,analysis_status,created_at,visual_status:analysis_details->visual_audit->>status')
+        .eq('user_id', userId).order('analyzed_at', { ascending: false, nullsFirst: false }).order('id').range(a,b))
+      const complete = records.filter(r => r.analysis_status === 'completed')
+      const auditRows = complete.slice(0,100)
+      const latest = latestReports(records.map(r => ({ ...r, analysis_details: { visual_audit: { status: r.visual_status || undefined } } })))
+      const technical = latest.filter(r => retryKind(r) === 'technical').length
+      const visual = latest.filter(r => retryKind(r) === 'visual').length
       const scored = auditRows.filter((item) => typeof item.overall_score === 'number')
       const average = scored.length ? scored.reduce((sum, item) => sum + Number(item.overall_score), 0) / scored.length : null
-      return { total: count || 0, average, latest: auditRows[0]?.analyzed_at ?? null }
+      return { total: complete.length, technical, visual, average, latest: auditRows[0]?.analyzed_at ?? null }
     },
   })
 
@@ -255,79 +264,89 @@ export function DashboardPage() {
     )
   }
 
+  const delivery = metrics.delivery as ReturnType<typeof deliverySummary>
+  const dayCounts = new Map<string, number>()
+  for (const message of delivery.messages) {
+    if (!message.sent_at) continue
+    const date = new Date(message.sent_at).toDateString()
+    dayCounts.set(date, (dayCounts.get(date) || 0) + 1)
+  }
+  const dates = Array.from({ length: period }, (_, index) => {
+    const date = new Date(today)
+    date.setDate(date.getDate() - period + index + 1)
+    return { label: format(date, 'd MMM'), n: dayCounts.get(date.toDateString()) || 0 }
+  })
+  const peak = Math.max(1, ...dates.map(d => d.n))
+  const sum = dates.reduce((total, day) => total + day.n, 0)
+  const cards = [
+    { title: 'Prospects', value: metrics.total_prospects, icon: Users, path: '/prospects', detail: 'All saved contacts' },
+    { title: 'Contacted', value: metrics.prospects_contacted, icon: UserCheck, path: '/prospects', detail: 'Prospects contacted' },
+    { title: 'Emails sent', value: metrics.emails_sent, icon: Mail, path: '/growth-center', detail: delivery.counts.delivered + ' confirmed delivered' },
+    { title: 'Replies', value: metrics.replies_received, icon: MessageCircle, path: '/replies', detail: metrics.reply_rate + '% reply rate' },
+  ]
   return (
     <div className="space-y-5">
-      <div className="flex items-center justify-between">
-        <div>
-          <h1 className="text-2xl font-bold text-slate-800">{blacksite ? 'COMMAND DECK' : 'Dashboard'}</h1>
-          <p className="text-sm text-slate-500 mt-1">{blacksite ? 'Operational overview // campaign telemetry and field activity' : 'Welcome to your outreach intelligence dashboard'}</p>
-        </div>
-        <div className="flex gap-2">
-          <button type="button" onClick={() => void exportDashboardPdf(metrics, prospects || [], activity || [])
+      <header className="work-heading">
+        <div><h1>Dashboard</h1><p>Outreach activity and tasks that need your attention.</p></div>
+        <div className="flex flex-wrap gap-2">
+          <button className="work-quiet" type="button" onClick={() => void exportDashboardPdf(metrics, prospects || [], activity || [])
             .then(() => toast.success('Exported as PDF'))
-            .catch((error: unknown) => toast.error(error instanceof Error ? error.message : 'Could not export the PDF.'))}
-            className="rounded-lg border border-slate-200 px-3 py-1.5 text-sm text-slate-600 hover:bg-slate-50">
-            {blacksite ? 'EXPORT BRIEF' : 'Export'}
+            .catch((error: unknown) => toast.error(error instanceof Error ? error.message : 'Could not export the PDF.'))}>
+            <Download size={16}/> Export PDF
           </button>
+          <button type="button" className="work-action" onClick={() => navigate('/prospects/new')}><Plus size={17}/> Add prospect</button>
         </div>
+      </header>
+
+      <div className="work-stats">
+        {cards.map(c => <button key={c.title} className="work-panel work-stat" onClick={() => navigate(c.path)}>
+          <span><c.icon size={17}/>{c.title}<ArrowUpRight size={15}/></span><strong>{c.value.toLocaleString()}</strong><small>{c.detail}</small>
+        </button>)}
       </div>
-
-      <div className="grid grid-cols-2 gap-3 sm:grid-cols-3 lg:grid-cols-4">
-        <MetricCard
-          label="Total Prospects"
-          value={metrics?.total_prospects ?? 0}
-          descriptor="All prospects"
-          icon={<svg className="h-5 w-5" fill="none" viewBox="0 0 24 24" stroke="currentColor" strokeWidth={2}><path strokeLinecap="round" strokeLinejoin="round" d="M17 20h5v-2a3 3 0 00-5.356-1.857M17 20H7m10 0v-2c0-.656-.126-1.283-.356-1.857M7 20H2v-2a3 3 0 015.356-1.857M7 20v-2c0-.656.126-1.283.356-1.857m0 0a5.002 5.002 0 019.768 0M15 7a3 3 0 11-6 0 3 3 0 016 0z"/></svg>}
-        />
-        <MetricCard
-          label="Contacted"
-          value={metrics?.prospects_contacted ?? 0}
-          descriptor="Reached prospects"
-          icon={<svg className="h-5 w-5" fill="none" viewBox="0 0 24 24" stroke="currentColor" strokeWidth={2}><path strokeLinecap="round" strokeLinejoin="round" d="M8 12h.01M12 12h.01M16 12h.01M21 12c0 4.418-4.03 8-9 8a9.863 9.863 0 01-4.253-.949L3 20l1.395-3.72C3.512 15.042 3 13.574 3 12c0-4.418 4.03-8 9-8s9 3.582 9 8z"/></svg>}
-        />
-        <MetricCard
-          label="Outbound Submissions"
-          value={metrics?.emails_sent ?? 0}
-          descriptor="Total sent"
-          icon={<svg className="h-5 w-5" fill="none" viewBox="0 0 24 24" stroke="currentColor" strokeWidth={2}><path strokeLinecap="round" strokeLinejoin="round" d="M3 8l7.89 5.26a2 2 0 002.22 0L21 8M5 19h14a2 2 0 002-2V7a2 2 0 00-2-2H5a2 2 0 00-2 2v10a2 2 0 002 2z"/></svg>}
-        />
-        <MetricCard
-          label="Successful Responses"
-          value={metrics?.replies_received ?? 0}
-          descriptor="Positive responses"
-          icon={<svg className="h-5 w-5" fill="none" viewBox="0 0 24 24" stroke="currentColor" strokeWidth={2}><path strokeLinecap="round" strokeLinejoin="round" d="M19 20H5a2 2 0 01-2-2V6a2 2 0 012-2h10a2 2 0 012 2v1m2 13a2 2 0 01-2-2V7m2 13a2 2 0 002-2V9a2 2 0 00-2-2h-2m-4-3H9M7 16h6M7 8h6v4H7V8z"/></svg>}
-        />
+      <div className="work-split">
+        <section className="work-panel">
+          <div className="work-heading">
+            <div><h2>Email activity</h2><p>{sum} submitted over {period} days</p></div>
+            <select aria-label="Activity period" value={period} onChange={e=>setPeriod(Number(e.target.value))}>
+              {[7,30,60].map(n=><option key={n} value={n}>Last {n} days</option>)}
+            </select>
+          </div>
+          <div className="work-chart" aria-label="Daily email submissions">
+            {dates.map((day, i) => <div key={day.label} className="work-bar" tabIndex={day.n ? 0 : undefined} aria-label={day.label + ' · ' + day.n + ' submitted'}>
+              <i style={{ height: day.n ? (day.n / peak * 87) + '%' : '2px', opacity: day.n ? 1 : .13 }}/>
+              <b>{day.label} · {day.n}</b>
+              {(i === 0 || i === period-1 || i === Math.floor(period/2)) && <small>{day.label}</small>}
+            </div>)}
+            {!sum && <span>No emails submitted in this period</span>}
+          </div>
+          <div className="work-heading"><small>Each bar shows one day of submissions.</small><button className="work-link" onClick={() => navigate('/analytics')}>Analytics <ArrowRight size={14}/></button></div>
+        </section>
+        <section className="work-panel">
+          <h2>Needs attention</h2>
+          <div className="work-tasks">{[
+            { title: 'Unconfirmed delivery', count: delivery.counts.sent, path: '/growth-center', icon: Mail },
+            { title: 'Failed technical audits', count: auditSnapshot?.technical, path: '/website-intelligence?filter=technical', icon: AlertCircle },
+            { title: 'Failed visual reviews', count: auditSnapshot?.visual, path: '/website-intelligence?filter=visual', icon: Globe },
+            { title: 'Follow-ups due', count: metrics.follow_ups_due, path: '/follow-ups', icon: Clock },
+          ].map(item => <button key={item.title} type="button" onClick={() => navigate(item.path)}>
+            <item.icon size={17}/><span>{item.title}</span><b data-active={!!item.count}>{item.count ?? '—'}</b><ChevronRight size={16}/>
+          </button>)}</div>
+          {!auditsLoading && !auditSnapshot && <small>Audit history is unavailable.</small>}
+          <button className="work-link" onClick={() => navigate('/email-drafts?review=new')}>Review new prospects <ArrowRight size={15}/></button>
+        </section>
       </div>
-
-      <Card className="border-amber-200 bg-gradient-to-r from-amber-50 via-white to-white">
-        <div className="flex flex-col gap-4 sm:flex-row sm:items-center sm:justify-between">
-          <div><p className="text-xs font-bold uppercase tracking-[0.18em] text-amber-700">Conversion snapshot</p><h2 className="mt-1 text-lg font-semibold text-slate-900">Turn conversations into customers</h2><p className="mt-1 max-w-2xl text-sm text-slate-600">Keep warm leads moving. Review replies first, then clear follow-ups due today.</p></div>
-          <div className="flex flex-wrap gap-2">
-            <button type="button" onClick={() => navigate('/replies')} className="rounded-lg bg-slate-900 px-4 py-2 text-sm font-semibold text-white hover:bg-slate-700">Review replies ({metrics?.replies_received ?? 0})</button>
-            <button type="button" onClick={() => navigate('/follow-ups')} className="rounded-lg border border-amber-300 bg-white px-4 py-2 text-sm font-semibold text-amber-900 hover:bg-amber-100">Follow-ups due ({metrics?.follow_ups_due ?? 0})</button>
-          </div>
+      <section className="work-panel work-pipeline">
+        <div><h2>Sales pipeline</h2><button className="work-link" onClick={() => navigate('/growth-center')}>Growth Center <ArrowRight size={14}/></button></div>
+        {[[metrics.interested_prospects, 'Interested'], [metrics.meetings_booked,'Meetings booked'], [metrics.clients_won, 'Clients won']].map(([v,k]) =>
+          <div key={k}><strong>{v}</strong><small>{k}</small></div>)}
+      </section>
+      <section className="work-panel work-heading">
+        <div><h2>Website audits</h2>
+          <p>{auditsLoading ? 'Loading reports…' : !auditSnapshot ? 'Reports unavailable' :
+            <>{auditSnapshot.total} completed · {auditSnapshot.average == null ? 'No scores available' : auditSnapshot.average.toFixed(1) + '/100 average across up to 100 recent reports'}{auditSnapshot.latest && ' · Latest ' + format(new Date(auditSnapshot.latest),'d MMM yyyy')}</>}</p>
         </div>
-        <div className="mt-4 grid grid-cols-2 gap-3 border-t border-amber-100 pt-4 sm:grid-cols-4">
-          {[['Interested', metrics?.interested_prospects ?? 0], ['Meetings booked', metrics?.meetings_booked ?? 0], ['Customers won', metrics?.clients_won ?? 0], ['Reply rate', `${metrics?.reply_rate ?? 0}%`]].map(([label, value]) => <div key={label}><p className="text-2xl font-bold text-slate-900">{value}</p><p className="text-xs text-slate-500">{label}</p></div>)}
-        </div>
-      </Card>
-
-      <Card className="overflow-hidden border-slate-200">
-        <div className="flex flex-col gap-4 p-5 sm:flex-row sm:items-center sm:justify-between">
-          <div>
-            <p className="text-xs font-semibold uppercase tracking-[0.16em] text-arlotech">Website intelligence</p>
-            <h2 className="mt-1 text-lg font-semibold text-slate-900">Audit performance overview</h2>
-            <p className="mt-1 text-sm text-slate-500">Completed website reviews saved to your workspace.</p>
-          </div>
-          <button type="button" onClick={() => navigate('/website-intelligence')} className="rounded-lg border border-slate-200 px-3 py-2 text-sm font-semibold text-slate-700 hover:bg-slate-50">Open website analysis</button>
-        </div>
-        <div className="grid grid-cols-1 gap-3 border-t border-slate-100 bg-slate-50/70 p-4 sm:grid-cols-3">
-          <div className="rounded-lg bg-white p-3"><p className="text-2xl font-bold text-slate-900">{auditsLoading ? '—' : (auditSnapshot?.total ?? 0).toLocaleString()}</p><p className="text-xs text-slate-500">Completed audits</p></div>
-          <div className="rounded-lg bg-white p-3"><p className="text-2xl font-bold text-slate-900">{auditsLoading ? '—' : auditSnapshot?.average === null || auditSnapshot?.average === undefined ? '—' : `${auditSnapshot.average.toFixed(1)}/100`}</p><p className="text-xs text-slate-500">Average score · scored records among latest 100 completed audits</p></div>
-          <div className="rounded-lg bg-white p-3"><p className="text-sm font-semibold text-slate-900">{auditsLoading ? 'Loading…' : auditSnapshot?.latest ? new Date(auditSnapshot.latest).toLocaleDateString() : 'No audits yet'}</p><p className="text-xs text-slate-500">Most recent completed audit</p></div>
-        </div>
-      </Card>
-
+        <button className="work-quiet" onClick={() => navigate('/website-intelligence')}>View audits <ArrowUpRight size={15}/></button>
+      </section>
       <div className="grid grid-cols-1 gap-4 lg:grid-cols-3">
         <Card className="lg:col-span-2">
           <div className="flex items-center justify-between mb-4">

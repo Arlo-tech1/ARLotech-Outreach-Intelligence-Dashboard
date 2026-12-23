@@ -1,5 +1,5 @@
 import { loadPages } from '@/lib/pages'
-import { useState } from 'react'
+import { useState, useRef, useEffect } from 'react'
 import { useSearchParams } from 'react-router-dom'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { Check, Copy, Mail, Pencil, Plus, Send, Sparkles, Trash2, X } from 'lucide-react'
@@ -253,13 +253,21 @@ export function EmailDraftsPage() {
   const queryClient = useQueryClient()
   const [searchParams, setSearchParams] = useSearchParams()
   const [outreachSearch, setOutreachSearch] = useState('')
-  const [reviewOnly, setReviewOnly] = useState(false)
+  const [reviewOnly, setReviewOnly] = useState(searchParams.get('review') === 'new')
+  const [view, setView] = useState<'manual' | 'outreach' | 'saved'>(() =>
+    searchParams.has('prospectId') || searchParams.has('review') ? 'outreach' : 'saved')
   const [selectedOutreachIds, setSelectedOutreachIds] = useState<string[]>(() => {
     const requestedProspectId = searchParams.get('prospectId')
     return requestedProspectId ? [requestedProspectId] : []
   })
   const [showForm, setShowForm] = useState(false)
   const [editingDraft, setEditingDraft] = useState<EmailDraft | null>(null)
+  const editor = useRef<HTMLDivElement>(null)
+  useEffect(() => {
+    if (!showForm || view !== 'saved') return
+    editor.current?.scrollIntoView({ block: 'start' })
+    editor.current?.querySelector('input')?.focus({ preventScroll: true })
+  }, [showForm, editingDraft, view])
   const [subject, setSubject] = useState('')
   const [body, setBody] = useState('')
   const [draftAnalysisId, setDraftAnalysisId] = useState('')
@@ -1575,16 +1583,22 @@ export function EmailDraftsPage() {
 
   return (
     <div className="space-y-6">
-      <div className="flex items-center justify-between">
+      <div className="work-heading">
         <div>
           <h1 className="text-2xl font-bold text-slate-800">{localStorage.getItem('arlotech-login-mode') === 'blacksite' ? 'PAYLOAD ASSEMBLY' : 'Email Drafts'}</h1>
           <p className="mt-1 text-sm text-slate-500">Create drafts and prepare evidence-based outreach batches.</p>
         </div>
-        <Button onClick={() => { closeForm(); setShowForm(true) }}>
-          <Plus className="h-4 w-4" /> New Draft
+        <Button onClick={() => { setView('saved'); if (showForm) { editor.current?.scrollIntoView(); return }; closeForm(); setShowForm(true) }}>
+          <Plus className="h-4 w-4" /> {showForm ? 'Resume draft' : 'New draft'}
         </Button>
       </div>
 
+      <nav className="work-switch" aria-label="Draft workspace">
+        <button aria-pressed={view === 'saved'} onClick={() => setView('saved')}>Saved <span>{draftRows.length}</span></button>
+        <button aria-pressed={view === 'outreach'} onClick={() => setView('outreach')}>Outreach <span>{validSelectedOutreachIds.length || 'Batch'}</span></button>
+        <button aria-pressed={view === 'manual'} onClick={() => setView('manual')}>One-off email</button>
+      </nav>
+      <div hidden={view !== 'manual'}>
       <Card className="space-y-4 p-4 sm:p-6">
         <div>
           <h2 className="text-lg font-semibold text-slate-800">{localStorage.getItem('arlotech-login-mode') === 'blacksite' ? 'ASSEMBLE SINGLE TRANSMISSION' : 'Write a one-off email'}</h2>
@@ -1707,6 +1721,8 @@ export function EmailDraftsPage() {
         </div>
       </Card>
 
+      </div>
+      <div hidden={view !== 'outreach'} className="space-y-4">
       <Card className="space-y-5 p-4 sm:p-6">
         <div>
           <h2 className="text-lg font-semibold text-slate-800">{localStorage.getItem('arlotech-login-mode') === 'blacksite' ? 'BATCH TRANSMISSION ASSEMBLY' : 'Outreach batch drafts'}</h2>
@@ -2362,7 +2378,14 @@ export function EmailDraftsPage() {
         )}
       </Card>
 
-      {showForm && (
+      </div>
+      <div hidden={view !== 'saved'} className="space-y-4">
+      {!showForm && reviewCandidates.length > 0 && <div className="work-panel work-heading">
+        <div><h2>{reviewCandidates.length} new {reviewCandidates.length === 1 ? 'prospect' : 'prospects'} to review</h2>
+          <p>Each has an email address and a saved website audit. Review the findings before drafting.</p></div>
+        <button type="button" className="work-quiet" onClick={() => { setReviewOnly(true); setOutreachSearch(''); setView('outreach') }}>Review prospects</button>
+      </div>}
+      {showForm && <div ref={editor} className="scroll-mt-4">
         <Card className="space-y-4 p-6">
           <div className="flex items-center justify-between">
             <h2 className="text-lg font-semibold text-slate-800">{editingDraft ? 'Edit Draft' : 'New Draft'}</h2>
@@ -2420,7 +2443,7 @@ export function EmailDraftsPage() {
             </Button>
           </div>
         </Card>
-      )}
+      </div>}
 
       <Card className="grid gap-3 p-4 sm:grid-cols-2 lg:grid-cols-4">
         <label className="space-y-1">
@@ -2645,6 +2668,7 @@ export function EmailDraftsPage() {
         {draftRows.length > 0 && filteredDraftRows.length === 0 && (
           <Card className="p-6 text-center text-sm text-slate-500">No drafts match the selected search and filters.</Card>
         )}
+      </div>
       </div>
     </div>
   )
