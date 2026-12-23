@@ -1,5 +1,5 @@
 import { serve } from 'https://deno.land/std@0.168.0/http/server.ts'
-import { createClient } from 'https://esm.sh/@supabase/supabase-js@2'
+import { createClient, type SupabaseClient } from 'https://esm.sh/@supabase/supabase-js@2'
 import webPush from 'npm:web-push@3.6.7'
 import {
   htmlToText,
@@ -7,6 +7,7 @@ import {
   normalizedEmail,
   notificationContent,
   providerEmailStatus,
+  retryUnmatchedEvent,
   shouldApplyProviderEmailStatus,
   trackedEmailEventType,
   type ResendNotificationEvent,
@@ -45,7 +46,7 @@ interface PushSubscriptionRow {
   auth: string
 }
 
-type ServiceClient = ReturnType<typeof createClient>
+type ServiceClient = SupabaseClient
 
 function jsonResponse(body: unknown, status = 200) {
   return new Response(JSON.stringify(body), {
@@ -280,6 +281,9 @@ serve(async (request) => {
       }
       if (!sentMessage) {
         console.info('Ignoring email-open event because no sent email matched its Resend ID.')
+        if (retryUnmatchedEvent(event.created_at)) {
+          return jsonResponse({ error: 'Message history not yet available. Retry this event.' }, 503)
+        }
         return jsonResponse({ received: true, ignored: true, reason: 'no_matching_outreach' })
       }
 
@@ -325,6 +329,9 @@ serve(async (request) => {
       }
       if (!sentMessage) {
         console.info('Ignoring provider status event because no sent email matched its Resend ID.')
+        if (retryUnmatchedEvent(event.created_at)) {
+          return jsonResponse({ error: 'Message history not yet available. Retry this event.' }, 503)
+        }
         return jsonResponse({ received: true, ignored: true, reason: 'no_matching_outreach' })
       }
 
@@ -376,7 +383,8 @@ serve(async (request) => {
         console.error('Could not store the provider email status.', updateError.message)
         return jsonResponse({ error: 'Could not update the email status.' }, 500)
       }
-      return jsonResponse({ received: true, duplicate: !updatedMessage, status: updatedMessage ? providerStatus : sentMessage.status })
+      if (!updatedMessage) return jsonResponse({ error: 'Delivery status changed concurrently. Retry this event.' }, 503)
+      return jsonResponse({ received: true, status: providerStatus })
     }
 
     if (eventType !== 'email.received') {
@@ -401,7 +409,7 @@ serve(async (request) => {
 
     const { data: sentMessage, error: matchError } = await supabase
       .from('email_messages')
-      .select('id, user_id, prospect_id, thread_id')
+      .select('id, user_id, prospect_id, thread_id, campaign_id')
       .eq('direction', 'outbound')
       .in('status', ['sent', 'delivery_delayed', 'delivered', 'complained'])
       .eq('recipient_email', senderEmail)
@@ -420,8 +428,9 @@ serve(async (request) => {
     const messageBody = (receivedEmail.text?.trim() || (receivedEmail.html ? htmlToText(receivedEmail.html) : ''))
       .slice(0, MAX_STORED_BODY_LENGTH)
     const receivedAt = receivedEmail.created_at ?? event.data?.created_at ?? event.created_at ?? new Date().toISOString()
-    const { error: insertError } = await supabase.from('email_messages').insert({
+    const { data: inserted, error: insertError } = await supabase.from('email_messages').insert({
       user_id: sentMessage.user_id,
+      campaign_id: sentMessage.campaign_id ?? null,
       thread_id: sentMessage.thread_id ?? sentMessage.id,
       prospect_id: sentMessage.prospect_id,
       provider: 'resend',
@@ -432,7 +441,7 @@ serve(async (request) => {
       body: messageBody,
       status: 'received',
       received_at: receivedAt,
-    })
+    }).select('id').single()
     if (insertError && insertError.code !== '23505') {
       console.error('Could not store received email.', insertError.message)
       return jsonResponse({ error: 'Could not save the received email.' }, 500)
@@ -450,9 +459,18 @@ serve(async (request) => {
       }
     }
 
+    // Notifications must point at the received row, including on a webhook retry.
+    let receivedId = inserted?.id
+    if (!receivedId) {
+      const { data: existing, error } = await supabase.from('email_messages').select('id')
+        .eq('user_id', sentMessage.user_id).eq('direction', 'inbound')
+        .eq('provider', 'resend').eq('provider_message_id', emailId).maybeSingle()
+      if (error || !existing) return jsonResponse({ error: 'Could not locate the saved reply.' }, 500)
+      receivedId = existing.id
+    }
     await notifyUser(supabase, {
       userId: sentMessage.user_id,
-      emailMessageId: sentMessage.id,
+      emailMessageId: receivedId,
       eventType,
       emailId,
       subject: receivedEmail.subject ?? event.data?.subject ?? '',

@@ -716,37 +716,8 @@ export async function analyzeWebsite(
         if (!visualResult?.visual_audit) {
           throw new Error('The visual analysis function returned no visual audit.')
         }
-        const { data: refreshed, error: refreshError } = await supabase
-          .from('website_analyses')
-          .select('*')
-          .eq('id', data.id)
-          .eq('user_id', userId)
-          .single()
-        if (refreshError) throw refreshError
-        if (!refreshed) throw new Error('The completed visual audit could not be reloaded.')
-        const refreshedDetails = (refreshed.analysis_details || {}) as Record<string, unknown>
-        const visualAudit = refreshedDetails.visual_audit as { visual_score?: unknown } | undefined
-        const unifiedScore = calculateUnifiedWebsiteScore(
-          unifiedScoreCategories(refreshed.category_scores, visualAudit?.visual_score),
-        )
-        const { data: scoredRecord, error: scoreUpdateError } = await supabase
-          .from('website_analyses')
-          .update({
-            overall_score: unifiedScore.score,
-            analysis_details: {
-              ...refreshedDetails,
-              unified_score: unifiedScore,
-              score_explanation: explainUnifiedWebsiteScore(unifiedScore),
-            },
-          })
-          .eq('id', data.id)
-          .eq('user_id', userId)
-          .select()
-          .single()
-        if (scoreUpdateError) throw scoreUpdateError
-        if (!scoredRecord) throw new Error('The unified website score could not be saved.')
-        finalRecord = scoredRecord
-        overall = unifiedScore.score
+        finalRecord = await reloadVisualScore(data.id, userId)
+        overall = finalRecord.overall_score
       }
     }
 
@@ -776,4 +747,49 @@ export async function analyzeWebsite(
     detectedBusinessCategory,
     categoryUpdateError,
   }
+}
+
+
+async function reloadVisualScore(auditId: string, userId: string) {
+  const { data: refreshed, error: refreshError } = await supabase
+    .from('website_analyses')
+    .select('*')
+    .eq('id', auditId)
+    .eq('user_id', userId)
+    .single()
+  if (refreshError) throw refreshError
+  if (!refreshed) throw new Error('The completed visual audit could not be reloaded.')
+  const refreshedDetails = (refreshed.analysis_details || {}) as Record<string, unknown>
+  const visualAudit = refreshedDetails.visual_audit as { visual_score?: unknown } | undefined
+  const unifiedScore = calculateUnifiedWebsiteScore(
+    unifiedScoreCategories(refreshed.category_scores, visualAudit?.visual_score),
+  )
+  const { data: scoredRecord, error: scoreUpdateError } = await supabase
+    .from('website_analyses')
+    .update({
+      overall_score: unifiedScore.score,
+      analysis_details: {
+        ...refreshedDetails,
+        unified_score: unifiedScore,
+        score_explanation: explainUnifiedWebsiteScore(unifiedScore),
+      },
+    })
+    .eq('id', auditId)
+    .eq('user_id', userId)
+    .select()
+    .single()
+  if (scoreUpdateError) throw scoreUpdateError
+  if (!scoredRecord) throw new Error('The unified website score could not be saved.')
+  return scoredRecord
+}
+
+export async function retryVisualReview(auditId: string) {
+  const userId = await getCurrentUserId()
+  const { data, error } = await supabase.functions.invoke<{ visual_audit?: { status?: string }; error?: string }>(
+    'analyze-website-visuals', { body: { audit_id: auditId } },
+  )
+  if (error || !data?.visual_audit) {
+    throw new Error(data?.error || 'Visual review failed. Check the stored screenshots and vision service.')
+  }
+  return reloadVisualScore(auditId, userId)
 }

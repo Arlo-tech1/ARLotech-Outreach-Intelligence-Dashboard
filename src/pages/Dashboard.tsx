@@ -54,7 +54,7 @@ export function DashboardPage() {
           .select('id', { count: 'exact', head: true })
           .eq('user_id', userId)
           .eq('direction', 'outbound')
-          .in('status', ['sent', 'delivery_delayed', 'delivered', 'bounced', 'complained', 'suppressed']),
+          .in('status', ['sent', 'delivery_delayed', 'delivered', 'bounced', 'complained', 'suppressed', 'failed']),
         supabase
           .from('email_messages')
           .select('id', { count: 'exact', head: true })

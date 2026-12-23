@@ -124,7 +124,7 @@ function metricKey(identifier: string) {
   return null
 }
 
-function metricMilliseconds(audit: {
+export function metricMilliseconds(audit: {
   numericValue?: unknown
   numericUnit?: unknown
   displayValue?: unknown

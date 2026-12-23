@@ -1,3 +1,4 @@
+import { loadPages } from '@/lib/pages'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { useNavigate } from 'react-router-dom'
 import { useCallback, useEffect, useRef, useState, type ChangeEvent, type FormEvent } from 'react'
@@ -201,13 +202,12 @@ export function ProspectsPage() {
     queryFn: async () => {
       const userId = session?.user.id
       if (!userId) throw new Error('You must be signed in to access prospects.')
-      const { data, error } = await supabase
+      return loadPages<Prospect>((start, end) => supabase
         .from('prospects')
         .select('*')
         .eq('user_id', userId)
         .order('created_at', { ascending: false })
-      if (error) throw error
-      return data as Prospect[]
+        .order('id').range(start, end))
     },
   })
   useEffect(() => {
@@ -229,14 +229,13 @@ export function ProspectsPage() {
     queryFn: async () => {
       const userId = session?.user.id
       if (!userId) throw new Error('You must be signed in to check prospect analysis status.')
-      const { data, error } = await supabase
+      return loadPages<{ prospect_id: string | null; website_url: string; analysis_status: string; error_message: string | null; created_at: string | null }>((start, end) => supabase
         .from('website_analyses')
         .select('prospect_id, website_url, analysis_status, error_message, created_at')
         .eq('user_id', userId)
         .not('prospect_id', 'is', null)
         .order('created_at', { ascending: false })
-      if (error) throw error
-      return data
+        .order('id').range(start, end))
     },
     enabled: Boolean(session?.user.id),
   })
@@ -250,12 +249,11 @@ export function ProspectsPage() {
     queryFn: async () => {
       const userId = session?.user.id
       if (!userId) throw new Error('You must be signed in to check email preferences.')
-      const { data, error } = await supabase
+      return loadPages<{ normalized_email: string; source: string }>((start, end) => supabase
         .from('suppression_list')
         .select('normalized_email, source')
         .eq('user_id', userId)
-      if (error) throw error
-      return data as Array<{ normalized_email: string; source: string }>
+        .order('id').range(start, end))
     },
     enabled: Boolean(session?.user.id),
   })

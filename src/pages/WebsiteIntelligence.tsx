@@ -4,7 +4,7 @@ import { Card } from '@/components/ui/Card'
 import { Badge } from '@/components/ui/Badge'
 import { Button } from '@/components/ui/Button'
 import { getCurrentUserId, supabase } from '@/lib/supabase'
-import { analyzeWebsite } from '@/lib/websiteAnalysis'
+import { analyzeWebsite, retryVisualReview } from '@/lib/websiteAnalysis'
 import { exportWebsiteAnalysisPdf } from '@/lib/exportPdf'
 import { toast } from 'sonner'
 import { format } from 'date-fns'
@@ -94,8 +94,9 @@ export function WebsiteIntelligencePage() {
   const [selected, setSelected] = useState<any>(null)
   const selectedDialogRef = useAccessibleDialog<HTMLDivElement>(!!selected, () => setSelected(null))
 
-  const { data: analyses, isLoading } = useQuery({
+  const { data: analyses, isLoading, error: historyError, refetch, isFetching } = useQuery({
     queryKey: ['/website-analyses'],
+    retry: 1,
     queryFn: async () => {
       const userId = await getCurrentUserId()
       const pageSize = 500
@@ -114,6 +115,18 @@ export function WebsiteIntelligencePage() {
       }
       return allAnalyses
     },
+  })
+
+  const retryVisual = useMutation({
+    mutationFn: retryVisualReview,
+    onSuccess: async (record: any) => {
+      if (selected?.id === record.id) setSelected({ ...selected, ...record })
+      if (lastResult?.record?.id === record.id) setLastResult({ ...lastResult, record, overallScore: record.overall_score })
+      await Promise.all([queryClient.invalidateQueries({ queryKey: ['/website-analyses'] }),
+        queryClient.invalidateQueries({ queryKey: ['growth-center'] })])
+      toast.success('Visual review and website score refreshed')
+    },
+    onError: (error: Error) => toast.error(error.message),
   })
 
   const mutation = useMutation({
@@ -219,7 +232,7 @@ export function WebsiteIntelligencePage() {
             onChange={(e) => setUrl(e.target.value)}
             placeholder="https://example.com"
             className="flex-1"
-            disabled={mutation.isPending}
+            disabled={mutation.isPending || retryVisual.isPending}
           />
           <Button type="submit" disabled={mutation.isPending || !url.trim()}>
             {mutation.isPending ? (
@@ -396,6 +409,12 @@ export function WebsiteIntelligencePage() {
         </Card>
       )}
 
+      {historyError && (
+        <div role="alert" className="flex flex-wrap items-center justify-between gap-3 rounded-lg border border-amber-200 bg-amber-50 p-4 text-sm text-amber-950">
+          <span>Could not load audit history. {analyses?.length ? 'Showing the last saved results.' : 'Your reports may still be available.'}</span>
+          <Button variant="secondary" onClick={() => void refetch()} disabled={isFetching}>Retry history</Button>
+        </div>
+      )}
       <section aria-labelledby="past-website-analyses-heading" className="space-y-4">
         <div className="flex flex-col gap-3 sm:flex-row sm:items-end sm:justify-between">
           <div>
@@ -415,7 +434,7 @@ export function WebsiteIntelligencePage() {
           </label>
         </div>
         <p aria-live="polite" className="text-xs text-slate-500">
-          Showing {filteredAnalyses.length} of {analyses?.length ?? 0} saved reports.
+          {historyError && !analyses ? 'History unavailable' : <>Showing {filteredAnalyses.length} of {analyses?.length ?? 0} saved reports.</>}
         </p>
 
         <div className="grid grid-cols-1 gap-4 sm:grid-cols-2 lg:grid-cols-3">
@@ -484,6 +503,19 @@ export function WebsiteIntelligencePage() {
                 {analysis.findings?.length ?? 0} findings • {analysis.positive_observations?.length ?? 0} positives
               </div>
             </button>
+            {analysis.analysis_status === 'failed' && (
+              <p className="mt-2 break-words text-xs text-red-700">{analysis.error_message || 'Website analysis failed. Check the URL and retry.'}</p>
+            )}
+            {analysis.analysis_details?.visual_audit?.status === 'failed' && (
+              <div className="mt-2 rounded-lg bg-amber-50 p-3 text-xs text-amber-950">
+                <p>Visual review failed. The technical report is still available.</p>
+                {analysis.analysis_details?.screenshot_review?.pages?.some((page: { image_path?: string }) => page.image_path) &&
+                  <Button className="mt-2" size="sm" variant="secondary"
+                    onClick={() => retryVisual.mutate(analysis.id)} disabled={retryVisual.isPending || mutation.isPending}>
+                    {retryVisual.isPending && retryVisual.variables === analysis.id ? 'Retrying…' : 'Retry visual review only'}
+                  </Button>}
+              </div>
+            )}
             <Button
               variant="secondary"
               size="sm"
@@ -493,7 +525,7 @@ export function WebsiteIntelligencePage() {
                 prospectId: analysis.prospect_id,
                 reanalyze: true,
               })}
-              disabled={mutation.isPending}
+              disabled={mutation.isPending || retryVisual.isPending}
             >
               {mutation.isPending
                 ? <Loader2 className="h-4 w-4 animate-spin" />
@@ -501,7 +533,7 @@ export function WebsiteIntelligencePage() {
               {mutation.isPending ? 'Analyzing website...' : 'Re-analyze website'}
             </Button>
             </article>
-          )) : (
+          )) : historyError ? null : (
             <div className="col-span-full rounded-xl border border-dashed border-slate-300 bg-white px-4 py-10 text-center">
               <p className="text-sm text-slate-500">
                 {normalizedAnalysisSearch
@@ -535,7 +567,7 @@ export function WebsiteIntelligencePage() {
                     prospectId: selected.prospect_id,
                     reanalyze: true,
                   })}
-                  disabled={mutation.isPending}
+                  disabled={mutation.isPending || retryVisual.isPending}
                 >
                   {mutation.isPending ? <Loader2 className="h-4 w-4 animate-spin" /> : <RotateCw className="h-4 w-4" />}
                   {mutation.isPending ? 'Analyzing...' : 'Re-analyze'}

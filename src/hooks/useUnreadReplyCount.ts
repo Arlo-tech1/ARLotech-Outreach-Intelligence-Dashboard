@@ -7,10 +7,10 @@ export function useUnreadReplyCount() {
     queryFn: async () => {
       const userId = await getCurrentUserId()
       const { count, error } = await supabase
-        .from('notification_events')
+        .from('email_messages')
         .select('id', { count: 'exact', head: true })
         .eq('user_id', userId)
-        .eq('event_type', 'email.received')
+        .eq('direction', 'inbound')
         .is('read_at', null)
       if (error) throw error
       return count ?? 0

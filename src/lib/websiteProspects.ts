@@ -1,3 +1,4 @@
+import { loadPages } from '@/lib/pages'
 import { getCurrentUserId, supabase } from '@/lib/supabase'
 import { normalizeWebsiteDomain, suggestProspectNameFromWebsite } from '@/lib/websiteDomain'
 
@@ -26,13 +27,12 @@ export async function ensureWebsiteProspect(website: string, prospectId?: string
     return { id: data.id, created: false }
   }
 
-  const { data: prospects, error: prospectError } = await supabase
+  const prospects = await loadPages<{ id: string; website: string; normalized_domain: string | null }>((start, end) => supabase
     .from('prospects')
     .select('id, website, normalized_domain')
     .eq('user_id', userId)
     .not('website', 'is', null)
-    .limit(1000)
-  if (prospectError) throw prospectError
+    .order('id').range(start, end))
 
   for (const prospect of prospects ?? []) {
     const existingDomain = prospect.normalized_domain

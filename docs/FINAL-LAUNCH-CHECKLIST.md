@@ -41,6 +41,7 @@ npx supabase functions deploy generate-outreach-draft
 npx supabase functions deploy send-outreach
 npx supabase functions deploy send-reply
 npx supabase functions deploy resend-inbound
+npx supabase functions deploy reconcile-delivery
 npx supabase functions deploy unsubscribe
 ```
 
@@ -54,7 +55,7 @@ npx supabase functions deploy unsubscribe
 ## 4. Build and test the frontend
 
 ```sh
-npm ci
+npm ci --legacy-peer-deps
 npm run lint
 npm test
 npm run build
@@ -84,7 +85,10 @@ Use a test prospect and a website you are authorized to review. Do not begin wit
 - [ ] Save a proposal draft from Growth Center, export the PDF, and confirm the saved record remains a draft until an operator changes its status.
 - [ ] Verify that a `Do Not Contact` prospect and suppressed email address remain blocked from sending.
 - [ ] Send one test email to an address you control, then verify the sent record, reply handling, and unsubscribe flow.
-- [ ] Leave one test reply unanswered and confirm Email Drafts blocks a new outreach send; reply from the app, then confirm a later reviewed send can proceed.
+- [ ] Verify that any inbound reply blocks fresh outreach, including after you answer through Replies. Confirm opening a conversation clears its unread badge.
+- [ ] Confirm a campaign-linked draft keeps its campaign on the outgoing message, inbound reply and response. Confirm an answered thread leaves the pending list.
+- [ ] Run **Growth Center → Check delivery status**. Review any missing subscriptions and confirm a second check leaves unchanged delivery outcomes alone.
+- [ ] Verify that subscribing again removes only a voluntary unsubscribe. A separate provider block or Do Not Contact flag must remain effective.
 - [ ] Check that no automatic follow-up email is sent: follow-up tasks are reminders for a person to act.
 
 ## 6. Before real outreach

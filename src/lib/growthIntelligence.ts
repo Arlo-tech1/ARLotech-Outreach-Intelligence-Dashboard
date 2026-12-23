@@ -103,3 +103,33 @@ export function assessEmailQuality(input: { subject: string; body: string; busin
   const score = Math.round(checks.filter(c => c.pass).length / checks.length * 100)
   return { score, checks, errors, warnings, readyForReview: errors.length === 0 }
 }
+
+type HistoryItem = {
+  id: string
+  thread_id?: string | null
+  prospect_id?: string | null
+  direction: string
+  status?: string | null
+  received_at?: string | null
+  sent_at?: string | null
+}
+
+/** A response closes only the question in its own conversation. */
+export function pendingReplies<T extends HistoryItem>(messages: T[]) {
+  const key = (row: T) => row.thread_id || row.prospect_id || row.id
+  const answers = new Map<string, number>()
+  for (const row of messages) {
+    if (row.direction !== 'outbound' || !['sent', 'delivered', 'delivery_delayed'].includes(row.status || '')) continue
+    const time = Date.parse(row.sent_at || '')
+    if (Number.isFinite(time)) answers.set(key(row), Math.max(answers.get(key(row)) || 0, time))
+  }
+  const pending = new Map<string, T>()
+  for (const row of messages) {
+    if (!row.prospect_id || row.direction !== 'inbound') continue
+    const time = Date.parse(row.received_at || '') || 0
+    if (time && (answers.get(key(row)) || 0) > time) continue
+    const current = pending.get(row.prospect_id)
+    if (!current || time >= (Date.parse(current.received_at || '') || 0)) pending.set(row.prospect_id, row)
+  }
+  return pending
+}

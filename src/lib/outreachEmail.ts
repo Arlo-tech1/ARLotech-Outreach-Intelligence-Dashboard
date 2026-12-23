@@ -14,7 +14,7 @@ import {
   personalizedEmailFindingImpact,
   removeDraftHyphens,
 } from '@/lib/emailPersonalization'
-import { rateLighthouseFinding } from '@/lib/websiteAudit'
+import { metricMilliseconds, rateLighthouseFinding } from '@/lib/websiteAudit'
 
 type AuditFinding = {
   id?: string
@@ -135,13 +135,8 @@ function candidateFindings(analysis: OutreachAnalysis): SelectedOutreachFinding[
 
 function isClearlyPositiveMetric(finding: AuditFinding) {
   const title = `${finding.title ?? ''} ${finding.id ?? ''}`.toLowerCase()
-  const evidence = (finding.evidence ?? '').toLowerCase()
-  const numericValue = evidence.match(/(\d+(?:\.\d+)?)\s*(milliseconds?|ms|seconds?|s)\b/)
-  if (!numericValue) return false
-  const value = Number(numericValue[1])
-  const milliseconds = /^(milliseconds?|ms)$/.test(numericValue[2])
-    ? value
-    : value * 1000
+  const milliseconds = metricMilliseconds({ displayValue: finding.display_value || finding.evidence })
+  if (milliseconds === null) return false
 
   if (/largest contentful paint|\blcp\b/.test(title)) return milliseconds <= 2500
   if (/first contentful paint|\bfcp\b/.test(title)) return milliseconds <= 1800

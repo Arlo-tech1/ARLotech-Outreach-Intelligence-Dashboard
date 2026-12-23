@@ -28,6 +28,7 @@ interface InlineLogo {
 }
 
 interface OutreachEmail {
+  campaign_id?: string | null
   prospect_id?: string
   recipient_email?: string
   manual?: boolean
@@ -85,7 +86,7 @@ serve(async (req) => {
     if (!unsubscribeSecret || unsubscribeSecret.length < 32) {
       throw new Error('Set OUTREACH_UNSUBSCRIBE_SECRET to a random value of at least 32 characters before sending outreach.')
     }
-    const replyTo = resolveReplyToAddress(configuredReplyTo, fromEmail)
+    const replyTo = resolveReplyToAddress(configuredReplyTo ?? null, fromEmail)
     if (!replyTo) {
       throw new Error('Set OUTREACH_REPLY_TO_EMAIL to a valid reply address before sending outreach.')
     }
@@ -163,6 +164,9 @@ serve(async (req) => {
         return jsonResponse({ error: `Choose between 1 and ${MAX_BATCH_SIZE} prospects per batch.` }, 400)
       }
     }
+    if (!manualMode && emails.some(email => email?.manual)) {
+      return jsonResponse({ error: 'Send a manual email separately.' }, 400)
+    }
     const prospectEmails = emails.filter((email) => !email?.manual)
     if (new Set(prospectEmails.map((email) => email?.prospect_id)).size !== prospectEmails.length) {
       return jsonResponse({ error: 'A prospect can only appear once in a batch.' }, 400)
@@ -211,6 +215,22 @@ serve(async (req) => {
       return jsonResponse({ error: 'The combined report attachments are too large. Send a smaller batch.' }, 413)
     }
 
+    const campaigns = new Set<string>()
+    for (const email of prospectEmails) {
+      if (email.campaign_id == null) continue
+      if (typeof email.campaign_id !== 'string' || !/^[a-f0-9-]{36}$/i.test(email.campaign_id)) {
+        return jsonResponse({ error: 'Select a valid campaign.' }, 400)
+      }
+      campaigns.add(email.campaign_id)
+    }
+    if (campaigns.size) {
+      const { data, error } = await supabase.from('campaigns').select('id')
+        .eq('user_id', userId).in('id', [...campaigns])
+      if (error || data?.length !== campaigns.size) {
+        return jsonResponse({ error: 'A selected campaign is unavailable. Refresh and review the drafts.' }, 422)
+      }
+    }
+
     const prospectIds = emails.flatMap((email) => email.prospect_id ? [email.prospect_id] : [])
     const { data: prospects, error: prospectError } = prospectIds.length
       ? await supabase
@@ -237,21 +257,15 @@ serve(async (req) => {
     if (suppressionError) throw suppressionError
     const suppressedEmails = new Set((suppressedRows ?? []).map((row) => row.normalized_email.toLowerCase()))
 
-    const manualRecipient = emails.find((email) => email.manual)?.recipient_email
-    const { data: doNotContactRows, error: doNotContactError } = manualRecipient
-      ? await supabase
-          .from('prospects')
-          .select('email')
-          .eq('user_id', userId)
-          .eq('do_not_contact', true)
-          .ilike('email', escapeIlikePattern(manualRecipient))
-      : { data: [], error: null }
-    if (doNotContactError) throw doNotContactError
-    const doNotContactEmails = new Set(
-      (doNotContactRows ?? [])
-        .map((prospect) => prospect.email?.trim().toLowerCase())
-        .filter((email): email is string => !!email),
-    )
+    // A duplicate prospect must not override a restriction on the same mailbox.
+    const doNotContactEmails = new Set<string>()
+    await Promise.all(normalizedEmails.map(async recipient => {
+      const { data, error } = await supabase.from('prospects').select('id')
+        .eq('user_id', userId).or('do_not_contact.eq.true,status.eq."Do Not Contact"')
+        .ilike('email', escapeIlikePattern(recipient)).limit(1)
+      if (error) throw error
+      if (data?.length) doNotContactEmails.add(recipient)
+    }))
 
     const websiteProspectIds = (prospects ?? []).filter((prospect) => !!prospect.website).map((prospect) => prospect.id)
     const { data: analyses, error: analysisError } = websiteProspectIds.length
@@ -282,7 +296,7 @@ serve(async (req) => {
       .select('id', { count: 'exact', head: true })
       .eq('user_id', userId)
       .eq('direction', 'outbound')
-      .in('status', ['sent', 'delivery_delayed', 'delivered', 'bounced', 'complained', 'suppressed'])
+      .in('status', ['sent', 'delivery_delayed', 'delivered', 'bounced', 'complained', 'suppressed', 'failed'])
       .gte('sent_at', new Date(Date.now() - 24 * 60 * 60 * 1000).toISOString())
     if (dailyCountError) throw dailyCountError
     if ((dailySendCount ?? 0) + emails.length > MAX_DAILY_SENDS) {
@@ -316,7 +330,7 @@ serve(async (req) => {
         results.push({ ...result, error: 'Prospect not found or not owned by this account.' })
         continue
       }
-      if (prospect?.do_not_contact) {
+      if (prospect?.do_not_contact || prospect?.status === 'Do Not Contact') {
         results.push({ ...result, error: 'This prospect is marked Do Not Contact.' })
         continue
       }
@@ -328,7 +342,7 @@ serve(async (req) => {
         results.push({ ...result, error: 'This email is on the suppression list.' })
         continue
       }
-      if (email.manual && doNotContactEmails.has(recipient)) {
+      if (doNotContactEmails.has(recipient)) {
         results.push({ ...result, error: 'This address belongs to a prospect marked Do Not Contact.' })
         continue
       }
@@ -344,7 +358,7 @@ serve(async (req) => {
         .eq('user_id', userId)
         .eq('direction', 'outbound')
         .in('status', ['sent', 'delivery_delayed', 'delivered'])
-      const [latestInboundResult, latestOutboundResult] = await Promise.all([
+      const [latestInboundResult, latestOutboundResult, addressReply] = await Promise.all([
         (prospect
           ? latestInboundQuery.eq('prospect_id', prospect.id)
           : latestInboundQuery.eq('sender_email', recipient))
@@ -359,15 +373,18 @@ serve(async (req) => {
           .order('created_at', { ascending: false, nullsFirst: false })
           .limit(1)
           .maybeSingle(),
+        prospect ? supabase.from('email_messages').select('id').eq('user_id', userId)
+          .eq('direction', 'inbound').eq('sender_email', recipient).limit(1).maybeSingle()
+          : Promise.resolve({ data: null, error: null }),
       ])
-      if (latestInboundResult.error || latestOutboundResult.error) {
+      if (latestInboundResult.error || latestOutboundResult.error || addressReply.error) {
         console.error('Could not verify the latest email conversation.', latestInboundResult.error?.message, latestOutboundResult.error?.message)
         results.push({ ...result, error: 'Could not verify recent reply status. Try again before sending.' })
         continue
       }
       const latestInbound = latestInboundResult.data
       const latestOutbound = latestOutboundResult.data
-      if (latestInbound) {
+      if (latestInbound || addressReply.data) {
         results.push({ ...result, error: 'This prospect has replied. Continue the conversation from Replies; new outreach emails are blocked after an inbound response.' })
         continue
       }
@@ -467,6 +484,7 @@ serve(async (req) => {
       const { error: messageError } = await supabase.from('email_messages').insert({
         id: messageId,
         thread_id: threadId ?? messageId,
+        campaign_id: email.campaign_id ?? null,
         user_id: userId,
         prospect_id: prospect?.id ?? null,
         recipient_email: recipient,
@@ -504,6 +522,7 @@ serve(async (req) => {
         prospect_id: prospect?.id ?? null,
         event_type: 'email_sent',
         description: `${email.manual ? 'Manual email' : 'Outreach email'} sent to ${recipient} via Resend.`,
+        campaign_id: email.campaign_id ?? null,
         metadata: { provider_message_id: resendBody.id, recipient_email: recipient },
       })
       if (activityError) trackingErrors.push(`activity log: ${activityError.message}`)

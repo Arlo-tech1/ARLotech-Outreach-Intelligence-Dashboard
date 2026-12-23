@@ -462,7 +462,7 @@ Deno.serve(async (req) => {
     const currentBody = text(input?.current_body, 12_000);
     const selectedText = text(input?.selected_text, 2_000);
     const customInstruction = text(input?.custom_instruction, 1000);
-    const rawChatHistory = Array.isArray(input?.chat_history) ? input.chat_history : [];
+    const rawChatHistory: unknown[] = Array.isArray(input?.chat_history) ? input.chat_history : [];
     if (action === "rewrite" && input?.rewrite_action === "custom" && rawChatHistory.length > 10) {
       return jsonResponse({ error: "AI draft chat history exceeds the supported limit." }, 400);
     }
@@ -696,7 +696,7 @@ Do not include raw URLs, unsupported claims, internal audit references, or first
     if (!outputText) throw new Error("The AI returned no structured email draft.");
     const modelOutput = JSON.parse(outputText);
     if (Array.isArray(modelOutput.subject_suggestions)) {
-      modelOutput.subject_suggestions = modelOutput.subject_suggestions.map((s) =>
+      modelOutput.subject_suggestions = modelOutput.subject_suggestions.map((s: unknown) =>
         typeof s === "string" ? decodeHtmlEntities(s) : s,
       );
     }

@@ -1,3 +1,5 @@
+import { loadPages } from '@/lib/pages'
+import { normalizeWebsiteDomain } from '@/lib/websiteDomain'
 import { useQueryClient } from '@tanstack/react-query'
 import { useState } from 'react'
 import * as Papa from 'papaparse'
@@ -42,11 +44,19 @@ function normalizeWebsite(value: string | null) {
   return `https://${trimmed}`
 }
 
+function businessKey(name: string, website?: string | null) {
+  let site = website?.trim().toLowerCase() || ''
+  if (site) {
+    try { site = normalizeWebsiteDomain(site) } catch { /* Preserve older unparseable records. */ }
+  }
+  return name.trim().toLowerCase() + '::' + site
+}
+
 function isValidWebsite(value: string | null) {
   if (!value) return true
   try {
     const url = new URL(normalizeWebsite(value) as string)
-    return url.protocol === 'http:' || url.protocol === 'https:'
+    return !url.username && !url.password && (url.protocol === 'http:' || url.protocol === 'https:')
   } catch {
     return false
   }
@@ -85,25 +95,19 @@ export async function importLeadsInternal(
     }
     const importResults: ImportResultRow[] = []
 
-    const [{ data: existingProspects, error: existingError }, { data: suppressedRows, error: suppressionError }] =
-      await Promise.all([
-        supabase
-          .from('prospects')
-          .select('id, business_name, email, website, phone, city, country, business_category')
-          .eq('user_id', userId),
-        supabase.from('suppression_list').select('normalized_email').eq('user_id', userId),
-      ])
+    const [existingRows, suppressedRows] = await Promise.all([
+      loadPages<ExistingProspect>((start, end) => supabase.from('prospects')
+        .select('id, business_name, email, website, phone, city, country, business_category')
+        .eq('user_id', userId).order('id').range(start, end)),
+      loadPages<{ normalized_email: string }>((start, end) => supabase.from('suppression_list')
+        .select('normalized_email').eq('user_id', userId).order('id').range(start, end)),
+    ])
 
-    if (existingError) throw existingError
-    if (suppressionError) throw suppressionError
-
-    const existingRows = (existingProspects ?? []) as ExistingProspect[]
     const existingByEmail = new Map<string, string>()
-    const existingByNameWebsite = new Set<string>()
+    const existingByNameWebsite = new Map<string, string>()
     for (const prospect of existingRows) {
       if (prospect.email) existingByEmail.set(prospect.email.toLowerCase(), prospect.id)
-      const key = `${(prospect.business_name || '').trim().toLowerCase()}::${(prospect.website || '').trim().toLowerCase()}`
-      existingByNameWebsite.add(key)
+      existingByNameWebsite.set(businessKey(prospect.business_name, prospect.website), prospect.id)
     }
 
     const suppressedEmails = new Set((suppressedRows ?? []).map((row: any) => (row.normalized_email || '').toLowerCase()))
@@ -130,7 +134,7 @@ export async function importLeadsInternal(
       const notes = row.notes?.trim() || null
       const source = row.source?.trim() || 'manual'
       const status = row.status?.trim() || 'New'
-      const doNotContact = parseBoolean(row.do_not_contact)
+      const doNotContact = parseBoolean(row.do_not_contact) || status.toLowerCase() === 'do not contact'
 
       if (!businessName) {
         summary.invalid += 1
@@ -184,7 +188,7 @@ export async function importLeadsInternal(
         continue
       }
 
-      const nameWebsiteKey = `${businessName.toLowerCase()}::${rawWebsite.toLowerCase()}`
+      const nameWebsiteKey = businessKey(businessName, rawWebsite)
       const existingWithoutWebsite = rawWebsite
         ? existingRows.find(
             (prospect) =>
@@ -207,6 +211,7 @@ export async function importLeadsInternal(
           .from('prospects')
           .update({
             website,
+            ...(doNotContact ? { do_not_contact: true } : {}),
             normalized_domain: websiteUrl.hostname.replace(/^www\./i, ''),
             ...(normalizedEmail && !existingWithoutWebsite.email ? { email: normalizedEmail } : {}),
             ...(phone && !existingWithoutWebsite.phone ? { phone } : {}),
@@ -236,9 +241,12 @@ export async function importLeadsInternal(
 
         updatedProspectIds.add(existingWithoutWebsite.id)
         updatedBusinessNames.add(businessName.toLowerCase())
-        existingByNameWebsite.add(nameWebsiteKey)
+        existingByNameWebsite.set(nameWebsiteKey, existingWithoutWebsite.id)
         seenNameWebsite.add(nameWebsiteKey)
-        if (normalizedEmail) seenEmails.add(normalizedEmail)
+        if (normalizedEmail) {
+          seenEmails.add(normalizedEmail)
+          existingByEmail.set(normalizedEmail, existingWithoutWebsite.id)
+        }
         summary.success += 1
         summary.updated += 1
         if (updatedProspect) insertedProspects.push(updatedProspect as Prospect)
@@ -260,6 +268,28 @@ export async function importLeadsInternal(
         seenNameWebsite.has(nameWebsiteKey)
 
       if (isDuplicate) {
+        if (doNotContact) {
+          // Respect an explicit opt-out even when the rest of the row is a duplicate.
+          const owner = emailOwnerId ?? existingByNameWebsite.get(nameWebsiteKey)
+          if (owner) {
+            const { data: updated, error } = await supabase.from('prospects')
+              .update({ do_not_contact: true }).eq('user_id', userId).eq('id', owner).select('id').single()
+            if (error || !updated) {
+              summary.failed += 1
+              importResults.push({ id: owner, business_name: businessName, status: 'failed',
+                reason: 'Could not apply Do Not Contact. Check this prospect before sending.' })
+              continue
+            }
+            summary.updated += 1
+            summary.success += 1
+            importResults.push({ id: owner, business_name: businessName, status: 'updated', reason: 'Applied Do Not Contact' })
+            continue
+          }
+          for (const pending of prospectsToInsert) {
+            if ((normalizedEmail && pending.email === normalizedEmail) ||
+              businessKey(pending.business_name, pending.website) === nameWebsiteKey) pending.do_not_contact = true
+          }
+        }
         summary.skipped_duplicate += 1
         importResults.push({
           id: `row-${index + 1}`,
@@ -280,8 +310,8 @@ export async function importLeadsInternal(
         business_name_verified: false,
         contact_name: contactName,
         email: normalizedEmail,
-        website: rawWebsite || null,
-        normalized_domain: row.normalized_domain?.trim() || null,
+        website: normalizeWebsite(rawWebsite),
+        normalized_domain: rawWebsite ? normalizeWebsiteDomain(rawWebsite) : null,
         business_category: businessCategory,
         city,
         country,
@@ -364,6 +394,7 @@ export async function importLeadsInternal(
     }
 
     void queryClient.invalidateQueries({ queryKey: ['/prospects'] })
+    void queryClient.invalidateQueries({ queryKey: ['growth-center'] })
 
     const hasFailures = summary.failed > 0 || summary.invalid > 0
     return {

@@ -1,3 +1,4 @@
+import { loadPages } from '@/lib/pages'
 import { useEffect, useState } from 'react'
 import { useSearchParams } from 'react-router-dom'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
@@ -37,36 +38,9 @@ export function RepliesPage() {
     queryFn: async () => {
       const userId = await getCurrentUserId()
       const projection = 'id, direction, status, received_at, sent_at, created_at, subject, body, prospect_id, recipient_email, sender_email, opened_at, thread_id, read_at'
-      const { data, error } = await supabase
-        .from('email_messages')
-        .select(projection)
-        .eq('user_id', userId)
-        .order('created_at', { ascending: false })
-        .limit(100)
-      if (error) throw error
-      let recentMessages = data as ReplyMessage[]
-      const knownIds = new Set(recentMessages.map((message) => message.id))
-      const rootIds = [...new Set(recentMessages.map((message) => message.thread_id).filter((id): id is string => !!id))]
-        .filter((id) => !knownIds.has(id))
-      if (rootIds.length) {
-        const { data: rootMessages, error: rootMessagesError } = await supabase
-          .from('email_messages')
-          .select(projection)
-          .eq('user_id', userId)
-          .in('id', rootIds)
-        if (rootMessagesError) throw rootMessagesError
-        recentMessages = [...(rootMessages as ReplyMessage[]), ...recentMessages]
-      }
-      if (!focusedMessageId || recentMessages.some((message) => message.id === focusedMessageId)) return recentMessages
-
-      const { data: focusedMessage, error: focusedMessageError } = await supabase
-        .from('email_messages')
-        .select(projection)
-        .eq('user_id', userId)
-        .eq('id', focusedMessageId)
-        .maybeSingle()
-      if (focusedMessageError) throw focusedMessageError
-      return focusedMessage ? [focusedMessage as ReplyMessage, ...recentMessages] : recentMessages
+      return loadPages<ReplyMessage>((start, end) => supabase.from('email_messages')
+        .select(projection).eq('user_id', userId)
+        .order('created_at', { ascending: false }).order('id').range(start, end))
     },
   })
 
@@ -74,12 +48,11 @@ export function RepliesPage() {
     queryKey: ['/prospects', 'reply-names'],
     queryFn: async () => {
       const userId = await getCurrentUserId()
-      const { data, error } = await supabase
+      return loadPages<Pick<Prospect, 'id' | 'business_name'>>((start, end) => supabase
         .from('prospects')
         .select('id, business_name')
         .eq('user_id', userId)
-      if (error) throw error
-      return data as Pick<Prospect, 'id' | 'business_name'>[]
+        .order('id').range(start, end))
     },
   })
 
@@ -87,16 +60,27 @@ export function RepliesPage() {
     mutationFn: async (messageIds: string[]) => {
       if (!messageIds.length) return
       const userId = await getCurrentUserId()
-      const { error } = await supabase
-        .from('email_messages')
-        .update({ read_at: new Date().toISOString() })
-        .eq('user_id', userId)
-        .eq('direction', 'inbound')
-        .is('read_at', null)
-        .in('id', messageIds)
-      if (error) throw error
+      for (let start = 0; start < messageIds.length; start += 50) {
+        const ids = messageIds.slice(start, start + 50)
+        const read_at = new Date().toISOString()
+        const { error: alertError } = await supabase.from('notification_events')
+          .update({ read_at }).eq('user_id', userId).eq('event_type', 'email.received')
+          .is('read_at', null).in('email_message_id', ids)
+        if (alertError) toast.warning('Could not clear the linked alert.')
+        const { error } = await supabase
+          .from('email_messages')
+          .update({ read_at })
+          .eq('user_id', userId)
+          .eq('direction', 'inbound')
+          .is('read_at', null)
+          .in('id', ids)
+        if (error) throw error
+      }
     },
-    onSuccess: () => void queryClient.invalidateQueries({ queryKey: ['/email-messages'] }),
+    onSuccess: () => Promise.all([
+      queryClient.invalidateQueries({ queryKey: ['/email-messages'] }),
+      queryClient.invalidateQueries({ queryKey: ['/notification-events'] }),
+    ]),
     onError: (markError: Error) => toast.error(markError.message || 'Could not mark this thread as read.'),
   })
 
@@ -109,7 +93,7 @@ export function RepliesPage() {
   const activeOpenThreadId = openThreadId === undefined ? focusedThreadId || threads[0]?.id || null : openThreadId
   const selectedThread = threads.find((thread) => thread.id === activeOpenThreadId) || null
   const repliedMessages = allMessages.filter((message) => message.direction === 'inbound' || message.status === 'replied')
-  const sentMessages = allMessages.filter((message) => message.direction === 'outbound' && ['sent', 'delivery_delayed', 'delivered', 'bounced', 'complained'].includes(message.status.toLowerCase()))
+  const sentMessages = allMessages.filter((message) => message.direction === 'outbound' && ['sent', 'delivery_delayed', 'delivered', 'bounced', 'complained', 'suppressed', 'failed'].includes(message.status.toLowerCase()))
   const prospectNames = new Map<string, string>(
     ((prospects || []) as Pick<Prospect, 'id' | 'business_name'>[]).map((prospect) => [prospect.id, prospect.business_name]),
   )
@@ -117,12 +101,13 @@ export function RepliesPage() {
   const markThreadRead = markThreadReadMutation.mutate
   useEffect(() => {
     if (!activeOpenThreadId || !messages) return
-    const unreadIds = (messages as ReplyMessage[])
-      .filter((message) => (message.thread_id || message.prospect_id || message.id) === activeOpenThreadId
-        && message.direction === 'inbound'
-        && !message.read_at)
-      .map((message) => message.id)
-    if (unreadIds.length) markThreadRead(unreadIds)
+    const thread = (messages as ReplyMessage[]).filter(message =>
+      (message.thread_id || message.prospect_id || message.id) === activeOpenThreadId)
+    // Older reply alerts referenced the preceding outbound message. Only inbound
+    // messages and email.received alerts are marked read by the mutation.
+    if (thread.some(message => message.direction === 'inbound' && !message.read_at)) {
+      markThreadRead(thread.map(message => message.id))
+    }
   }, [activeOpenThreadId, messages, markThreadRead])
 
   useEffect(() => {
@@ -159,6 +144,7 @@ export function RepliesPage() {
       return data as { sent: true; tracking_error?: string }
     },
     onSuccess: (result: { sent: true; tracking_error?: string }) => {
+      void queryClient.invalidateQueries({ queryKey: ['growth-center'] })
       setReplyingToId(null)
       setReplyBody('')
       void queryClient.invalidateQueries({ queryKey: ['/email-messages'] })
@@ -231,7 +217,7 @@ export function RepliesPage() {
         <Card className="p-5">
           <div className="flex items-center gap-3">
             <div className="flex h-10 w-10 items-center justify-center rounded-full bg-amber-100 text-amber-600"><Clock className="h-5 w-5" /></div>
-            <div><p className="text-2xl font-bold text-slate-800">{allMessages.length}</p><p className="text-sm text-slate-500">Messages in latest 100</p></div>
+            <div><p className="text-2xl font-bold text-slate-800">{allMessages.length}</p><p className="text-sm text-slate-500">Messages in history</p></div>
           </div>
         </Card>
       </div>

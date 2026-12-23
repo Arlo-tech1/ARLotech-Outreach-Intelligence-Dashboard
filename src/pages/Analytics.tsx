@@ -39,10 +39,10 @@ export function AnalyticsDashboard() {
       ] = await Promise.all([
         supabase.from('prospects').select('id', { count: 'exact', head: true }).eq('user_id', userId),
         supabase.from('campaigns').select('id', { count: 'exact', head: true }).eq('user_id', userId),
-        supabase.from('email_messages').select('id', { count: 'exact', head: true }).eq('user_id', userId).eq('direction', 'outbound').in('status', ['sent', 'delivery_delayed', 'delivered', 'bounced', 'complained', 'suppressed']),
+        supabase.from('email_messages').select('id', { count: 'exact', head: true }).eq('user_id', userId).eq('direction', 'outbound').in('status', ['sent', 'delivery_delayed', 'delivered', 'bounced', 'complained', 'suppressed', 'failed']),
         supabase.from('email_messages').select('id', { count: 'exact', head: true }).eq('user_id', userId).or('direction.eq.inbound,status.eq.replied'),
         supabase.from('follow_up_sequences').select('id', { count: 'exact', head: true }).eq('user_id', userId).eq('status', 'Active').lte('next_action_at', now.toISOString()),
-        supabase.from('email_messages').select('sent_at').eq('user_id', userId).eq('direction', 'outbound').in('status', ['sent', 'delivery_delayed', 'delivered', 'bounced', 'complained', 'suppressed']).gte('sent_at', chartStart.toISOString()),
+        supabase.from('email_messages').select('sent_at').eq('user_id', userId).eq('direction', 'outbound').in('status', ['sent', 'delivery_delayed', 'delivered', 'bounced', 'complained', 'suppressed', 'failed']).gte('sent_at', chartStart.toISOString()),
         supabase.from('email_messages').select('received_at, direction, status').eq('user_id', userId).gte('received_at', replyWindowStart).or('direction.eq.inbound,status.eq.replied'),
         supabase.from('email_messages').select('direction,status,thread_id,prospect_id,recipient_email,sender_email').eq('user_id', userId),
       ])

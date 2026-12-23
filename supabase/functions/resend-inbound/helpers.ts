@@ -5,6 +5,7 @@ export type ResendTrackedEmailEvent =
   | 'email.received'
   | 'email.delivered'
   | 'email.delivery_delayed'
+  | 'email.failed'
   | 'email.bounced'
   | 'email.complained'
   | 'email.suppressed'
@@ -16,6 +17,7 @@ export function trackedEmailEventType(value: unknown): ResendTrackedEmailEvent |
     value === 'email.received' ||
     value === 'email.delivered' ||
     value === 'email.delivery_delayed' ||
+    value === 'email.failed' ||
     value === 'email.bounced' ||
     value === 'email.complained' ||
     value === 'email.suppressed'
@@ -29,6 +31,8 @@ export function providerEmailStatus(eventType: ResendTrackedEmailEvent) {
       return 'delivered'
     case 'email.delivery_delayed':
       return 'delivery_delayed'
+    case 'email.failed':
+      return 'failed'
     case 'email.bounced':
       return 'bounced'
     case 'email.complained':
@@ -126,4 +130,23 @@ export function normalizedEmail(value: unknown) {
   const mailbox = trimmedValue.match(/<\s*([^<>]+?)\s*>/)
   const email = (mailbox?.[1] ?? trimmedValue).trim().toLowerCase()
   return email.length <= 254 && EMAIL_PATTERN.test(email) ? email : null
+}
+
+// A fast webhook can arrive before the sender has committed the outbound row.
+// Only ask for retries during a short window so unrelated mail is acknowledged.
+export function retryUnmatchedEvent(createdAt: string | undefined, now = Date.now()) {
+  const age = now - Date.parse(createdAt || '')
+  return Number.isFinite(age) && age >= -60_000 && age < 10 * 60_000
+}
+
+export function validatedDeliveryStatus(
+  saved: { provider_message_id: string; recipient_email: string; status: string },
+  provider: { id: string; to?: string[]; last_event?: string },
+) {
+  const recipient = normalizedEmail(saved.recipient_email)
+  if (provider.id !== saved.provider_message_id || !recipient ||
+    !Array.isArray(provider.to) || !provider.to.some(to => normalizedEmail(to) === recipient)) return null
+  const type = trackedEmailEventType('email.' + provider.last_event)
+  const next = type && providerEmailStatus(type)
+  return next && shouldApplyProviderEmailStatus(saved.status, next) ? next : null
 }

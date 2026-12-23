@@ -89,7 +89,7 @@ serve(async (req) => {
 
     const { data: inboundMessage, error: messageLookupError } = await supabase
       .from('email_messages')
-      .select('id, prospect_id, sender_email, subject, thread_id')
+      .select('id, prospect_id, sender_email, subject, thread_id, campaign_id')
       .eq('id', body.messageId)
       .eq('user_id', userId)
       .eq('direction', 'inbound')
@@ -97,9 +97,19 @@ serve(async (req) => {
     if (messageLookupError) throw messageLookupError
     if (!inboundMessage) return jsonResponse({ error: 'The received message was not found in your account.' }, 404)
 
-    const recipient = inboundMessage.sender_email?.trim().toLowerCase()
+    const recipient: string | undefined = inboundMessage.sender_email?.trim().toLowerCase()
     if (!recipient || !EMAIL_PATTERN.test(recipient)) {
       return jsonResponse({ error: 'This received message does not have a valid sender address.' }, 422)
+    }
+
+    const [suppression, excluded] = await Promise.all([
+      supabase.from('suppression_list').select('id').eq('user_id', userId).eq('normalized_email', recipient).limit(1),
+      supabase.from('prospects').select('id').eq('user_id', userId).or('do_not_contact.eq.true,status.eq."Do Not Contact"')
+        .ilike('email', recipient.replace(/[\\%_]/g, c => '\\' + c)).limit(1),
+    ])
+    if (suppression.error || excluded.error) return jsonResponse({ error: 'Unable to check contact preferences.' }, 503)
+    if (suppression.data?.length || excluded.data?.length) {
+      return jsonResponse({ error: 'Replies are blocked by this recipient’s contact preferences.' }, 422)
     }
 
     const replyTo = resolveReplyToAddress(Deno.env.get('OUTREACH_REPLY_TO_EMAIL') ?? null, fromEmail)
@@ -159,6 +169,7 @@ serve(async (req) => {
     const sentAt = new Date().toISOString()
     const { error: saveError } = await supabase.from('email_messages').insert({
       user_id: userId,
+      campaign_id: inboundMessage.campaign_id ?? null,
       thread_id: inboundMessage.thread_id || inboundMessage.id,
       prospect_id: inboundMessage.prospect_id,
       recipient_email: recipient,
@@ -179,6 +190,7 @@ serve(async (req) => {
       prospect_id: inboundMessage.prospect_id,
       event_type: 'email_replied',
       description: `Email reply sent to ${recipient} via Resend.`,
+      campaign_id: inboundMessage.campaign_id ?? null,
       metadata: { provider_message_id: resendBody.id, recipient_email: recipient },
     })
     if (activityError) trackingErrors.push(`activity log: ${activityError.message}`)

@@ -24,6 +24,7 @@ export function NotificationListener() {
         const notification = payload.new as { title?: string; body?: string }
         void queryClient.invalidateQueries({ queryKey: ['/email-messages'] })
         void queryClient.invalidateQueries({ queryKey: ['/dashboard/metrics'] })
+        void queryClient.invalidateQueries({ queryKey: ['growth-center'] })
         if (typeof notification.title === 'string') {
           toast(notification.title, {
             description: typeof notification.body === 'string' ? notification.body : undefined,

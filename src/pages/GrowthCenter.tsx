@@ -6,12 +6,14 @@ import jsPDF from 'jspdf'
 import { Card } from '@/components/ui/Card'
 import { Button } from '@/components/ui/Button'
 import { getCurrentUserId, supabase } from '@/lib/supabase'
-import { classifyReplyIntent, recommendNextOutreachAction, scoreProspectOpportunity, type ReplyIntent } from '@/lib/growthIntelligence'
+import { loadPages } from '@/lib/pages'
+import { pendingReplies, classifyReplyIntent, recommendNextOutreachAction, scoreProspectOpportunity, type ReplyIntent } from '@/lib/growthIntelligence'
 import { loadArlotechLogoDataUrl } from '@/lib/brandAssets'
 import { calculateReplyRate, isReplyEligibleOutboundStatus, type EmailMetricMessage } from '@/lib/emailMetrics'
 import { currencyFractionDigits, formatProposalAmount as formatGlobalProposalAmount, isCurrencyCode, isMissingProposalPaymentsTableError } from '@/lib/proposalMetrics'
 import { toast } from 'sonner'
 
+type DeliveryCheck = { checked: number; updated: number; webhook: string; warning?: string }
 type ProspectRow = { id: string; business_name: string; email: string | null; website: string | null; business_category: string | null; status: string; do_not_contact: boolean; created_at: string }
 type AuditRow = { prospect_id: string | null; overall_score: number | null; performance_score: number | null; seo_score: number | null; accessibility_score: number | null; best_practices_score: number | null; created_at?: string | null }
 type MessageRow = EmailMetricMessage & { id: string; sent_at: string | null; received_at: string | null; body: string | null }
@@ -68,24 +70,39 @@ export function GrowthCenterPage() {
   const [proposalValidity, setProposalValidity] = useState('14 days')
   const [proposalAssumptions, setProposalAssumptions] = useState('Client will provide required content, brand assets and timely feedback.')
 
+  const checkDelivery = useMutation({
+    mutationFn: async () => {
+      const { data, error } = await supabase.functions.invoke<DeliveryCheck>('reconcile-delivery', { body: {} })
+      if (error || !data) throw new Error('Delivery check unavailable. Verify your session and Resend configuration.')
+      return data
+    },
+    onError: (error: Error) => toast.error(error.message),
+    onSettled: async () => {
+      await Promise.all(['growth-center', '/email-messages', '/suppression-list', '/dashboard/metrics', '/analytics']
+        .map(key => queryClient.invalidateQueries({ queryKey: [key] })))
+    },
+  })
   const { data: queryData, isLoading, error } = useQuery({
     queryKey: ['growth-center'],
     queryFn: async () => {
       const userId = await getCurrentUserId()
-      const [prospects, audits, messages, sequences, proposals, payments] = await Promise.all([
-        supabase.from('prospects').select('id,business_name,email,website,business_category,status,do_not_contact,created_at').eq('user_id', userId),
-        supabase.from('website_analyses').select('prospect_id,overall_score,performance_score,seo_score,accessibility_score,best_practices_score,created_at').eq('user_id', userId).eq('analysis_status', 'completed'),
-        supabase.from('email_messages').select('id,direction,status,thread_id,prospect_id,recipient_email,sender_email,sent_at,received_at,body').eq('user_id', userId),
+      const [prospects, audits, messages, sequences, proposals, payments, excluded] = await Promise.all([
+        loadPages<ProspectRow>((a, b) => supabase.from('prospects').select('id,business_name,email,website,business_category,status,do_not_contact,created_at').eq('user_id', userId).order('id').range(a, b)),
+        loadPages<AuditRow>((a, b) => supabase.from('website_analyses').select('prospect_id,overall_score,performance_score,seo_score,accessibility_score,best_practices_score,created_at').eq('user_id', userId).eq('analysis_status', 'completed').order('id').range(a, b)),
+        loadPages<MessageRow>((a, b) => supabase.from('email_messages').select('id,direction,status,thread_id,prospect_id,recipient_email,sender_email,sent_at,received_at,body').eq('user_id', userId).order('id').range(a, b)),
         supabase.from('follow_up_sequences').select('id,prospect_id,status,next_action_at').eq('user_id', userId),
         supabase.from('prospect_proposals').select('id,prospect_id,title,amount,currency,status,follow_up_at,sent_at,created_at').eq('user_id', userId),
         supabase.from('proposal_payments').select('id,proposal_id,amount,received_at').eq('user_id', userId),
+        loadPages<{ normalized_email: string }>((a, b) => supabase.from('suppression_list')
+          .select('normalized_email').eq('user_id', userId).order('id').range(a, b)),
       ])
-      for (const result of [prospects, audits, messages, sequences, proposals]) if (result.error) throw result.error
+      for (const result of [sequences, proposals]) if (result.error) throw result.error
       if (payments.error && !isMissingProposalPaymentsTableError(payments.error)) throw payments.error
       return {
-        prospects: (prospects.data || []) as ProspectRow[],
-        audits: (audits.data || []) as AuditRow[],
-        messages: (messages.data || []) as MessageRow[],
+        excluded: new Set(excluded.map(row => row.normalized_email.toLowerCase())),
+        prospects,
+        audits,
+        messages,
         sequences: sequences.data || [],
         proposals: (proposals.data || []) as ProposalRow[],
         payments: (payments.data || []) as PaymentRow[],
@@ -95,6 +112,7 @@ export function GrowthCenterPage() {
     },
   })
   const data = queryData as {
+    excluded: Set<string>
     prospects: ProspectRow[]
     audits: AuditRow[]
     messages: MessageRow[]
@@ -144,8 +162,20 @@ export function GrowthCenterPage() {
     onError: (error: Error) => toast.error(error.message || 'Could not save the proposal.'),
   })
   const auditByProspect = useMemo(() => new Map([...((data?.audits || []).filter(a => a.prospect_id))].sort((a,b) => new Date(a.created_at || 0).getTime() - new Date(b.created_at || 0).getTime()).map(a => [a.prospect_id as string, a])), [data?.audits])
-  const ranked = useMemo(() => (data?.prospects || []).map(prospect => ({ prospect, ...scoreProspectOpportunity(prospect, auditByProspect.get(prospect.id)) })).filter(x => x.eligible).sort((a,b) => b.score - a.score), [data?.prospects, auditByProspect])
-  const outboundSentStatuses = new Set(['sent', 'delivery_delayed', 'delivered', 'bounced', 'complained', 'suppressed'])
+  const pending = pendingReplies(data?.messages || [])
+  const hasConversation = new Set((data?.messages || []).filter(m => m.direction === 'inbound').map(m => m.prospect_id))
+  const replyAddresses = new Set((data?.messages || []).filter(m => m.direction === 'inbound' && m.sender_email)
+    .map(m => m.sender_email!.trim().toLowerCase()))
+  const blockedAddresses = new Set(data?.excluded)
+  for (const p of data?.prospects || []) {
+    if ((p.do_not_contact || p.status === 'Do Not Contact') && p.email) blockedAddresses.add(p.email.trim().toLowerCase())
+  }
+  const excluded = (p: ProspectRow) => p.do_not_contact || p.status === 'Do Not Contact' || blockedAddresses.has(p.email?.trim().toLowerCase() || '')
+  const inConversation = (p: ProspectRow) => hasConversation.has(p.id) || replyAddresses.has(p.email?.trim().toLowerCase() || '')
+  const ranked = (data?.prospects || []).filter(p => !excluded(p) && !inConversation(p) && p.status !== 'Meeting Booked')
+    .map(prospect => ({ prospect, ...scoreProspectOpportunity(prospect, auditByProspect.get(prospect.id)) }))
+    .filter(x => x.eligible).sort((a, b) => b.score - a.score)
+  const outboundSentStatuses = new Set(['sent', 'delivery_delayed', 'delivered', 'bounced', 'complained', 'suppressed', 'failed'])
   const sent = (data?.messages || []).filter(m => m.direction === 'outbound' && outboundSentStatuses.has(m.status?.toLowerCase() || '')).length
   const delivered = (data?.messages || []).filter(m => m.direction === 'outbound' && m.status?.toLowerCase() === 'delivered').length
   const deliveryDelayed = (data?.messages || []).filter(m => m.direction === 'outbound' && m.status?.toLowerCase() === 'delivery_delayed').length
@@ -157,7 +187,7 @@ export function GrowthCenterPage() {
     && message.status?.toLowerCase() === 'sent'
     && message.sent_at
     && Date.parse(message.sent_at) <= asOf - 24 * 60 * 60 * 1000
-    && Date.parse(message.sent_at) >= asOf - 30 * 24 * 60 * 60 * 1000).length
+  ).length
   const replyRate = calculateReplyRate(data?.messages || [])
   const won = (data?.prospects || []).filter(p => p.status === 'Won').length
   const pipelineStages = ['New', 'Ready for Outreach', 'Contacted', 'Replied', 'Interested', 'Meeting Booked', 'Won'].map(status => ({ status, count: (data?.prospects || []).filter(p => p.status === status).length }))
@@ -209,8 +239,10 @@ export function GrowthCenterPage() {
   const latestMessageFor = (id: string, direction: 'inbound' | 'outbound') => messagesByProspect.get(id)?.[direction]
   const linkedProspects = (data?.prospects || []).filter(prospect => outboundProspectIds.has(prospect.id))
   const repliedProspects = linkedProspects.filter(prospect => repliedProspectIds.has(prospect.id))
-  const conversationRecommendations = (data?.prospects || []).map(prospect => {
-    const inbound = latestMessageFor(prospect.id, 'inbound')
+  const conversationRecommendations = (data?.prospects || [])
+    .filter(p => !excluded(p) && (!inConversation(p) || pending.has(p.id)))
+    .map(prospect => {
+    const inbound = pending.get(prospect.id)
     const outbound = latestMessageFor(prospect.id, 'outbound')
     return {
       prospect,
@@ -226,9 +258,9 @@ export function GrowthCenterPage() {
       }),
     }
   })
-  const buyerIntentProspectIds = new Set(conversationRecommendations
-    .filter(item => item.replyIntent && ['pricing', 'meeting', 'positive'].includes(item.replyIntent) && outboundProspectIds.has(item.prospect.id))
-    .map(item => item.prospect.id))
+  const buyerIntentProspectIds = new Set(repliedProspects.filter(p =>
+    ['pricing', 'meeting', 'positive'].includes(classifyReplyIntent(latestMessageFor(p.id, 'inbound')?.body))
+  ).map(p => p.id))
   const followUpRecommendations = conversationRecommendations
     .filter(item => item.latestInboundMessageId || item.safeToDraft || item.action === 'Stop outreach' || item.action === 'Pause and investigate')
     .toSorted((a, b) => (a.replyIntent ? replyIntentPriority[a.replyIntent] : 5) - (b.replyIntent ? replyIntentPriority[b.replyIntent] : 5))
@@ -237,6 +269,9 @@ export function GrowthCenterPage() {
   const proposalFollowUpBlockedIds = new Set(conversationRecommendations
     .filter(item => item.latestInboundMessageId || ['Stop outreach', 'Pause and investigate', 'Prepare for the meeting'].includes(item.action))
     .map(item => item.prospect.id))
+  for (const prospect of data?.prospects || []) {
+    if (excluded(prospect) || inConversation(prospect)) proposalFollowUpBlockedIds.add(prospect.id)
+  }
   const dueProposalActions = sentProposals
     .filter(proposal => proposal.follow_up_at && Date.parse(proposal.follow_up_at) <= (data?.asOf ?? 0)
       && !proposalFollowUpBlockedIds.has(proposal.prospect_id))
@@ -249,7 +284,7 @@ export function GrowthCenterPage() {
   const dueSequenceActions = (data?.sequences || [])
     .filter(sequence => sequence.status === 'Active' && sequence.next_action_at && Date.parse(sequence.next_action_at) <= (data?.asOf ?? 0)
       && (!sequence.prospect_id || !proposalFollowUpBlockedIds.has(sequence.prospect_id)))
-    .map(sequence => ({ key: `sequence-${sequence.id}`, prospect: sequence.prospect_id ? prospectById.get(sequence.prospect_id) : undefined, title: 'Complete scheduled follow-up', detail: 'A prospect follow-up is due', href: sequence.prospect_id ? `/prospects/${sequence.prospect_id}` : '/follow-ups' }))
+    .map(sequence => ({ key: `sequence-${sequence.id}`, prospect: sequence.prospect_id ? prospectById.get(sequence.prospect_id) : undefined, title: 'Complete scheduled follow-up', detail: sequence.prospect_id ? 'A prospect follow-up is due' : 'A campaign reminder is due', href: sequence.prospect_id ? `/prospects/${sequence.prospect_id}` : '/follow-ups' }))
   const replyActions = followUpRecommendations
     .filter(item => item.latestInboundMessageId)
     .map(item => ({ key: `reply-${item.prospect.id}`, prospect: item.prospect, title: item.action, detail: item.reason, href: `/replies?messageId=${encodeURIComponent(item.latestInboundMessageId!)}` }))
@@ -260,12 +295,13 @@ export function GrowthCenterPage() {
       prospect,
       title: 'Review top-ranked prospect',
       detail: `${score}/100 priority · ${recommendation}`,
-      href: prospect.email?.trim() ? `/email-drafts?prospectId=${encodeURIComponent(prospect.id)}` : `/prospects/${prospect.id}`,
+      href: prospect.email?.trim() && prospect.website?.trim() ? `/email-drafts?prospectId=${encodeURIComponent(prospect.id)}` : `/prospects/${prospect.id}`,
     }))
   const seenActionProspects = new Set<string>()
   const dailyActions = [...replyActions, ...dueProposalActions, ...dueSequenceActions, ...priorityActions]
     .filter(action => {
-      if (!action.prospect || seenActionProspects.has(action.prospect.id)) return false
+      if (!action.prospect) return action.href === '/follow-ups'
+      if (seenActionProspects.has(action.prospect.id)) return false
       seenActionProspects.add(action.prospect.id)
       return true
     })
@@ -290,44 +326,60 @@ export function GrowthCenterPage() {
       return
     }
 
-    const pdf = new jsPDF()
-    const navy = [8, 25, 53] as [number, number, number]
-    pdf.setFillColor(...navy); pdf.rect(0, 0, 210, 42, 'F')
-    pdf.addImage(logo, 'PNG', 14, 5, 32, 32)
-    pdf.setTextColor(255, 255, 255); pdf.setFont('helvetica', 'bold'); pdf.setFontSize(16); pdf.text('ARLOTECH DIGITAL SOLUTIONS', 52, 18)
-    pdf.setFont('helvetica', 'normal'); pdf.setFontSize(9); pdf.text('PROJECT PROPOSAL', 52, 28)
-    pdf.setTextColor(25, 35, 50); pdf.setFont('helvetica', 'bold'); pdf.setFontSize(20); pdf.text('Website Project Proposal', 16, 61)
-    pdf.setFont('helvetica', 'normal'); pdf.setFontSize(10)
-    const preparedForLines = pdf.splitTextToSize(`Prepared for: ${prospect.business_name}`, 175)
-    pdf.text(preparedForLines, 16, 72)
-    let preparedY = 72 + preparedForLines.length * 5
-    if (prospect.email) {
-      const contactLines = pdf.splitTextToSize(`Contact: ${prospect.email}`, 175)
-      pdf.text(contactLines, 16, preparedY)
-      preparedY += contactLines.length * 5
+    const pdf = new jsPDF({ compress: true })
+    pdf.setFillColor(8, 25, 53)
+    pdf.rect(0, 0, 210, 42, 'F')
+    pdf.setFillColor(255, 255, 255)
+    pdf.roundedRect(14, 6, 30, 30, 3, 3, 'F')
+    pdf.addImage(logo, 'PNG', 16, 8, 26, 26, undefined, 'FAST')
+    pdf.setTextColor(255, 255, 255)
+    pdf.setFont('helvetica', 'bold')
+    pdf.setFontSize(16)
+    pdf.text('ARLOTECH DIGITAL SOLUTIONS', 52, 18)
+    pdf.setFont('helvetica', 'normal')
+    pdf.setFontSize(9)
+    pdf.text('PROJECT PROPOSAL', 52, 28)
+    pdf.setTextColor(25, 35, 50)
+    pdf.setFont('helvetica', 'bold')
+    pdf.setFontSize(20)
+    pdf.text('Website Project Proposal', 16, 61)
+    let y = 74
+    const ensureRoom = (height: number) => {
+      if (y + height <= 272) return
+      pdf.addPage()
+      y = 22
     }
-    const serviceHeadingY = Math.max(96, preparedY + 8)
-    pdf.setFont('helvetica', 'bold'); pdf.setFontSize(12); pdf.text('Proposed service', 16, serviceHeadingY)
-    pdf.setFont('helvetica', 'normal'); pdf.setFontSize(10)
-    const serviceLines = pdf.splitTextToSize(proposalService, 175)
-    pdf.text(serviceLines, 16, serviceHeadingY + 8)
-    const scopeHeadingY = serviceHeadingY + 8 + serviceLines.length * 5 + 8
-    pdf.setFont('helvetica', 'bold'); pdf.text('Scope of work', 16, scopeHeadingY)
-    pdf.setFont('helvetica', 'normal'); const lines = pdf.splitTextToSize(proposalScope, 175); pdf.text(lines, 16, scopeHeadingY + 8)
-    let y = scopeHeadingY + 8 + lines.length * 6 + 10
-    if (y > 240) { pdf.addPage(); y = 25 }
-    pdf.setFont('helvetica', 'bold'); pdf.text('Estimated timeline', 16, y); pdf.setFont('helvetica', 'normal'); pdf.text(proposalTimeline, 16, y + 7)
-    pdf.setFont('helvetica', 'bold'); pdf.text('Proposed investment', 16, y + 21); pdf.setFont('helvetica', 'normal'); pdf.text(formatProposalAmount(priceAmount, proposalCurrency), 16, y + 28)
-    let sectionY = Math.max(y + 38, 170)
-    for (const [title, value] of [['Project milestones', proposalMilestones], ['Payment terms', proposalPaymentTerms], ['Exclusions', proposalExclusions], ['Assumptions', proposalAssumptions], ['Validity', proposalValidity], ['Acceptance', 'By accepting this proposal, both parties agree to confirm the final scope, price, schedule and terms in a separate written agreement.']]) {
-      if (sectionY > 250) { pdf.addPage(); sectionY = 24 }
-      pdf.setFont('helvetica', 'bold'); pdf.setFontSize(11); pdf.setTextColor(8, 25, 53); pdf.text(title, 16, sectionY)
-      pdf.setFont('helvetica', 'normal'); pdf.setFontSize(9); pdf.setTextColor(45, 55, 65)
-      const wrapped = pdf.splitTextToSize(value, 175)
-      sectionY += 7
-      for (const line of wrapped) { if (sectionY > 270) { pdf.addPage(); sectionY = 24 }; pdf.text(line, 16, sectionY); sectionY += 5 }
-      sectionY += 8
+    const section = (title: string, text: string) => {
+      if (!text.trim()) return
+      ensureRoom(15)
+      pdf.setFont('helvetica', 'bold')
+      pdf.setFontSize(11)
+      pdf.setTextColor(8, 25, 53)
+      pdf.text(title, 16, y)
+      y += 7
+      pdf.setFont('helvetica', 'normal')
+      pdf.setFontSize(10)
+      pdf.setTextColor(45, 55, 65)
+      for (const line of pdf.splitTextToSize(text.trim(), 175)) {
+        ensureRoom(5)
+        pdf.text(line, 16, y)
+        y += 5
+      }
+      y += 6
     }
+    section('Prepared for', [prospect.business_name, prospect.email].filter(Boolean).join('\n'))
+    section('Proposed service', proposalService)
+    section('Scope of work', proposalScope)
+    section('Estimated timeline', proposalTimeline)
+    const digits = currencyFractionDigits(proposalCurrency)
+    const amount = priceAmount.toLocaleString('en-US', { minimumFractionDigits: digits, maximumFractionDigits: digits })
+    section('Proposed investment', proposalCurrency.trim().toUpperCase() + ' ' + amount)
+    section('Project milestones', proposalMilestones)
+    section('Payment terms', proposalPaymentTerms)
+    section('Exclusions', proposalExclusions)
+    section('Assumptions', proposalAssumptions)
+    section('Validity', proposalValidity)
+    section('Acceptance', 'By accepting this proposal, both parties agree to confirm the final scope, price, schedule and terms in a separate written agreement.')
     const pages = pdf.getNumberOfPages()
     for (let page = 1; page <= pages; page++) { pdf.setPage(page); pdf.setFontSize(8); pdf.setTextColor(120, 130, 140); pdf.text(`Arlotech Digital Solutions  •  ${page}/${pages}`, 16, 286) }
     pdf.save(`Arlotech-Proposal-${proposalFileName(prospect.business_name)}.pdf`)
@@ -343,7 +395,7 @@ export function GrowthCenterPage() {
       {[{label:'Interested prospects',value:interested,icon:Target},{label:'Meetings booked',value:meetings,icon:BadgeCheck},{label:'Clients won',value:won,icon:ArrowUpRight},{label:'Clients with payments',value:data?.paymentTrackingAvailable ? paidProspectIds.size : '—',icon:HandCoins},{label:'Reply rate',value:`${replyRate}%`,icon:MailCheck}].map(item=><Card key={item.label} className="p-5"><div className="flex items-center justify-between"><div><p className="text-2xl font-bold text-slate-800">{item.value}</p><p className="mt-1 text-sm text-slate-500">{item.label}</p></div><item.icon className="h-5 w-5 text-slate-400"/></div></Card>)}
     </div>
     <div className="grid gap-4 xl:grid-cols-2">
-      <Card className="p-5"><div className="mb-4 flex items-center gap-2"><CalendarClock className="h-5 w-5 text-arlotech"/><div><h2 className="font-semibold text-slate-800">Today’s client moves</h2><p className="text-xs text-slate-500">Replies and proposal follow-ups first, then scheduled tasks.</p></div></div><div className="space-y-2">{dailyActions.map(action=><Link key={action.key} to={action.href} className="flex min-h-14 items-center justify-between gap-3 rounded-lg border border-slate-100 p-3 hover:border-arlotech/40 hover:bg-slate-50 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-arlotech"><div className="min-w-0"><p className="truncate text-sm font-semibold text-slate-800">{action.prospect?.business_name}</p><p className="mt-0.5 text-xs text-slate-500">{action.title} · {action.detail}</p></div><ArrowUpRight className="h-4 w-4 shrink-0 text-slate-400"/></Link>)}{dailyActions.length===0&&<div className="rounded-lg bg-slate-50 p-4"><p className="text-sm font-medium text-slate-800">No overdue reply or proposal actions.</p><p className="mt-1 text-xs text-slate-500">Review the priority list below and choose one prospect for a relevant next step.</p></div>}</div></Card>
+      <Card className="p-5"><div className="mb-4 flex items-center gap-2"><CalendarClock className="h-5 w-5 text-arlotech"/><div><h2 className="font-semibold text-slate-800">Today’s client moves</h2><p className="text-xs text-slate-500">Replies and proposal follow-ups first, then scheduled tasks.</p></div></div><div className="space-y-2">{dailyActions.map(action=><Link key={action.key} to={action.href} className="flex min-h-14 items-center justify-between gap-3 rounded-lg border border-slate-100 p-3 hover:border-arlotech/40 hover:bg-slate-50 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-arlotech"><div className="min-w-0"><p className="truncate text-sm font-semibold text-slate-800">{action.prospect?.business_name || 'Campaign follow-up'}</p><p className="mt-0.5 text-xs text-slate-500">{action.title} · {action.detail}</p></div><ArrowUpRight className="h-4 w-4 shrink-0 text-slate-400"/></Link>)}{dailyActions.length===0&&<div className="rounded-lg bg-slate-50 p-4"><p className="text-sm font-medium text-slate-800">No overdue reply or proposal actions.</p><p className="mt-1 text-xs text-slate-500">Review the priority list below and choose one prospect for a relevant next step.</p></div>}</div></Card>
       <Card className="p-5"><div className="mb-4 flex items-center gap-2"><HandCoins className="h-5 w-5 text-emerald-600"/><div><h2 className="font-semibold text-slate-800">Proposal pipeline</h2><p className="text-xs text-slate-500">Track open offers and accepted scope by currency. Accepted values are not cash collected.</p></div></div><div className="grid grid-cols-2 gap-3 sm:grid-cols-4"><div className="rounded-lg bg-slate-50 p-3"><p className="text-2xl font-bold text-slate-800">{sentProposals.length}</p><p className="text-xs text-slate-500">Awaiting a decision</p></div><div className="rounded-lg bg-slate-50 p-3"><p className="text-2xl font-bold text-slate-800">{acceptedProposals.length}</p><p className="text-xs text-slate-500">Accepted proposals</p></div><div className="rounded-lg bg-slate-50 p-3"><p className="text-2xl font-bold text-slate-800">{proposalAcceptanceRate === null ? '—' : `${proposalAcceptanceRate}%`}</p><p className="text-xs text-slate-500">Acceptance of decided proposals</p></div><div className="rounded-lg bg-slate-50 p-3"><p className="text-2xl font-bold text-slate-800">{proposalRows.filter(proposal=>proposal.status==='Draft').length}</p><p className="text-xs text-slate-500">Drafts to finish</p></div></div><div className="mt-4 grid gap-4 sm:grid-cols-2"><div><p className="mb-2 text-xs font-semibold uppercase tracking-wide text-slate-500">Open proposal value</p>{openProposalValues.length ? openProposalValues.map(([currency,amount])=><p key={currency} className="text-sm font-semibold text-slate-800">{formatProposalAmount(amount,currency)}</p>) : <p className="text-sm text-slate-500">No priced proposals awaiting a decision.</p>}</div><div><p className="mb-2 text-xs font-semibold uppercase tracking-wide text-slate-500">Accepted proposal value</p>{acceptedProposalValues.length ? acceptedProposalValues.map(([currency,amount])=><p key={currency} className="text-sm font-semibold text-slate-800">{formatProposalAmount(amount,currency)}</p>) : <p className="text-sm text-slate-500">No accepted proposal value recorded.</p>}</div></div><p className="mt-3 text-[11px] text-slate-400">Acceptance rate excludes drafts, sent offers, and expired proposals; currencies are never combined.</p></Card>
     </div>
     <Card className="p-5"><div className="mb-3 flex items-center gap-2"><HandCoins className="h-5 w-5 text-emerald-600"/><div><h2 className="font-semibold text-slate-800">Payments recorded</h2><p className="text-xs text-slate-500">Manual receipt entries linked to accepted proposals; amounts stay grouped by currency.</p></div></div>{data?.paymentTrackingAvailable ? <><div className="flex flex-wrap gap-x-6 gap-y-2 text-sm">{recordedPaymentValues.length ? recordedPaymentValues.map(([currency,amount])=><p key={currency} className="font-semibold text-slate-800">{formatProposalAmount(amount,currency)}</p>) : <p className="text-slate-500">No payments recorded yet.</p>}</div><p className="mt-3 text-[11px] text-slate-400">{data.payments.length} payment records | {paidProspectIds.size} clients with a recorded payment. These entries are not verified against a payment provider.</p></> : <p className="rounded-lg bg-amber-50 p-3 text-sm text-amber-900">Apply the pending Supabase migrations to enable payment tracking. No payment totals are available yet.</p>}</Card>
@@ -356,7 +408,7 @@ export function GrowthCenterPage() {
       <div className="grid gap-3 md:grid-cols-2">
         {followUpRecommendations.map(item => <div key={item.prospect.id} className="rounded-lg border border-slate-100 p-3">
           <div className="flex items-center justify-between gap-2">
-            {item.latestInboundMessageId ? <Link to={`/replies?messageId=${encodeURIComponent(item.latestInboundMessageId)}`} className="rounded text-sm font-semibold text-arlotech hover:underline focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-arlotech" aria-label={`Open the latest reply from ${item.prospect.business_name}`}>{item.prospect.business_name}</Link> : item.safeToDraft && item.prospect.email?.trim() ? <Link to={`/email-drafts?prospectId=${encodeURIComponent(item.prospect.id)}`} className="rounded text-sm font-semibold text-arlotech hover:underline focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-arlotech" aria-label={`Prepare an email draft for ${item.prospect.business_name}`}>{item.prospect.business_name}</Link> : <p className="text-sm font-semibold text-slate-800">{item.prospect.business_name}</p>}
+            {item.latestInboundMessageId ? <Link to={`/replies?messageId=${encodeURIComponent(item.latestInboundMessageId)}`} className="rounded text-sm font-semibold text-arlotech hover:underline focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-arlotech" aria-label={`Open the latest reply from ${item.prospect.business_name}`}>{item.prospect.business_name}</Link> : item.safeToDraft && item.prospect.email?.trim() && item.prospect.website?.trim() ? <Link to={`/email-drafts?prospectId=${encodeURIComponent(item.prospect.id)}`} className="rounded text-sm font-semibold text-arlotech hover:underline focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-arlotech" aria-label={`Prepare an email draft for ${item.prospect.business_name}`}>{item.prospect.business_name}</Link> : <p className="text-sm font-semibold text-slate-800">{item.prospect.business_name}</p>}
             <span className={`rounded-full px-2 py-1 text-[11px] ${item.replyIntent === 'opt_out' || item.replyIntent === 'negative' ? 'bg-rose-50 text-rose-800' : item.safeToDraft ? 'bg-amber-50 text-amber-800' : 'bg-slate-100 text-slate-600'}`}>{item.action}</span>
           </div>
           {item.replyIntent && <p className="mt-2"><span className={`inline-flex rounded-full px-2 py-1 text-[11px] font-medium ${replyIntentClass(item.replyIntent)}`}>{replyIntentLabels[item.replyIntent]}</span></p>}
@@ -366,7 +418,25 @@ export function GrowthCenterPage() {
         {followUpRecommendations.length === 0 && <p className="text-sm text-slate-500">No follow-up recommendations from the available linked history.</p>}
       </div>
     </Card>
-    {awaitingDeliveryEvent > 0 && <div className="rounded-lg border border-amber-200 bg-amber-50 p-4 text-amber-950" role="status"><div className="flex flex-wrap items-center justify-between gap-3"><div><p className="text-sm font-semibold">Resend delivery status is not reaching this dashboard</p><p className="mt-1 max-w-3xl text-xs leading-5">{awaitingDeliveryEvent} messages have remained at “sent” for over 24 hours. Resend accepted those send requests, but this dashboard has no later delivery event recorded. Check that the resend-inbound webhook is enabled and subscribed to email.delivered, email.delivery_delayed, email.bounced, email.complained, and email.suppressed.</p></div><a href="https://resend.com/webhooks" target="_blank" rel="noreferrer" className="shrink-0 text-sm font-semibold underline">Review Resend webhooks</a></div></div>}
+    <section aria-label="Delivery history" className="space-y-3 rounded-xl border border-slate-200 bg-white p-5">
+      <div className="flex flex-wrap items-center justify-between gap-3">
+        <div>
+          <h2 className="font-semibold text-slate-800">Delivery history</h2>
+          <p className="text-sm text-slate-600">Compare saved messages with recent Resend events. No email will be sent.</p>
+        </div>
+        <Button disabled={checkDelivery.isPending} onClick={() => checkDelivery.mutate()}>
+          {checkDelivery.isPending ? 'Checking…' : 'Check delivery status'}
+        </Button>
+      </div>
+      {awaitingDeliveryEvent > 0 && <p className="rounded-lg bg-amber-50 p-3 text-sm text-amber-950">
+        {awaitingDeliveryEvent} outbound {awaitingDeliveryEvent === 1 ? 'message has' : 'messages have'} no delivery outcome after 24 hours.
+        {' '}<a href="https://resend.com/webhooks" target="_blank" rel="noreferrer" className="underline">Review webhook settings</a>
+      </p>}
+      {checkDelivery.data && <div className="text-sm text-slate-700" role="status">
+        <p>{checkDelivery.data.checked} matched · {checkDelivery.data.updated} updated. {checkDelivery.data.webhook}</p>
+        {checkDelivery.data.warning && <p className="mt-1 text-amber-800">{checkDelivery.data.warning}</p>}
+      </div>}
+    </section>
     <div className="grid gap-5 xl:grid-cols-2">
       <Card className="p-5"><div className="mb-4 flex items-center gap-2"><Gauge className="h-5 w-5 text-amber-500"/><div><h2 className="font-semibold text-slate-800">Smart prospect priority</h2><p className="text-xs text-slate-500">Rule-based ranking from your saved prospect and audit data.</p></div></div>
         <div className="space-y-3">{ranked.slice(0,8).map(({prospect,score,factors,recommendation})=><div key={prospect.id} className="rounded-lg border border-slate-100 p-3"><div className="flex items-center justify-between gap-3"><div className="min-w-0"><p className="truncate text-sm font-semibold text-slate-800">{prospect.business_name}</p><p className="mt-1 text-xs text-slate-500">{recommendation}</p><p className="mt-1 text-[11px] text-slate-400">{factors.join(' · ')}</p></div><span className={`shrink-0 rounded-full px-2.5 py-1 text-xs font-bold ${score>=75?'bg-green-100 text-green-700':score>=55?'bg-amber-100 text-amber-700':'bg-slate-100 text-slate-600'}`}>{score}/100</span></div></div>)}{ranked.length===0&&<p className="text-sm text-slate-500">Add prospects to see prioritized opportunities.</p>}</div>

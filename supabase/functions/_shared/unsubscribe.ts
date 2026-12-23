@@ -52,8 +52,8 @@ export async function verifyUnsubscribeToken(token: string, secret: string) {
   if (token.length > 4096) throw new Error('Invalid unsubscribe token.')
   const [encodedNonce, encodedCiphertext, ...extra] = token.split('.')
   if (!encodedNonce || !encodedCiphertext || extra.length) throw new Error('Invalid unsubscribe token.')
-  let nonce: Uint8Array
-  let ciphertext: Uint8Array
+  let nonce: ReturnType<typeof decodeBase64Url>
+  let ciphertext: ReturnType<typeof decodeBase64Url>
   try {
     nonce = decodeBase64Url(encodedNonce)
     ciphertext = decodeBase64Url(encodedCiphertext)
