@@ -1,3 +1,4 @@
+import { recipientIssue } from '@/lib/recipientReview'
 import { useMemo, useState } from 'react'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { Link } from 'react-router-dom'
@@ -93,13 +94,15 @@ export function GrowthCenterPage() {
         supabase.from('follow_up_sequences').select('id,prospect_id,status,next_action_at').eq('user_id', userId),
         supabase.from('prospect_proposals').select('id,prospect_id,title,amount,currency,status,follow_up_at,sent_at,created_at').eq('user_id', userId),
         supabase.from('proposal_payments').select('id,proposal_id,amount,received_at').eq('user_id', userId),
-        loadPages<{ normalized_email: string }>((a, b) => supabase.from('suppression_list')
-          .select('normalized_email').eq('user_id', userId).order('id').range(a, b)),
+        loadPages<{ normalized_email: string; reason: string | null; source: string | null }>((a, b) => supabase.from('suppression_list')
+          .select('normalized_email,reason,source').eq('user_id', userId).order('id').range(a, b)),
       ])
       for (const result of [sequences, proposals]) if (result.error) throw result.error
       if (payments.error && !isMissingProposalPaymentsTableError(payments.error)) throw payments.error
       return {
         excluded: new Set(excluded.map(row => row.normalized_email.toLowerCase())),
+        bounceReasons: new Map(excluded.filter(row => row.source === 'resend_bounced')
+          .map(row => [row.normalized_email.toLowerCase(), row.reason || ''])),
         prospects,
         audits,
         messages,
@@ -113,6 +116,7 @@ export function GrowthCenterPage() {
   })
   const data = queryData as {
     excluded: Set<string>
+    bounceReasons: Map<string, string>
     prospects: ProspectRow[]
     audits: AuditRow[]
     messages: MessageRow[]
@@ -170,7 +174,7 @@ export function GrowthCenterPage() {
   for (const p of data?.prospects || []) {
     if ((p.do_not_contact || p.status === 'Do Not Contact') && p.email) blockedAddresses.add(p.email.trim().toLowerCase())
   }
-  const excluded = (p: ProspectRow) => p.do_not_contact || p.status === 'Do Not Contact' || blockedAddresses.has(p.email?.trim().toLowerCase() || '')
+  const excluded = (p: ProspectRow) => (!!p.email && !!recipientIssue(p.email)) || p.do_not_contact || p.status === 'Do Not Contact' || blockedAddresses.has(p.email?.trim().toLowerCase() || '')
   const inConversation = (p: ProspectRow) => hasConversation.has(p.id) || replyAddresses.has(p.email?.trim().toLowerCase() || '')
   const ranked = (data?.prospects || []).filter(p => !excluded(p) && !inConversation(p) && p.status !== 'Meeting Booked')
     .map(prospect => ({ prospect, ...scoreProspectOpportunity(prospect, auditByProspect.get(prospect.id)) }))
@@ -379,7 +383,7 @@ export function GrowthCenterPage() {
 
   return <div className="space-y-6">
     <div><div className="flex items-center gap-2"><Sparkles className="h-5 w-5 text-amber-500"/><h1 className="text-2xl font-bold text-slate-800">Growth Center</h1></div><p className="mt-1 text-sm text-slate-500">Review email outcomes, conversations and proposals.</p></div>
-    <DeliveryPanel rows={data?.messages || []} asOf={asOf} onCheck={() => checkDelivery.mutate()}
+    <DeliveryPanel bounceReasons={data?.bounceReasons} rows={data?.messages || []} asOf={asOf} onCheck={() => checkDelivery.mutate()}
       pending={checkDelivery.isPending} result={checkDelivery.data} error={checkDelivery.error} />
     <div className="growth-metrics">
       {[{label:'Interested prospects',value:interested,icon:Target},{label:'Meetings booked',value:meetings,icon:BadgeCheck},{label:'Clients won',value:won,icon:ArrowUpRight},{label:'Clients with payments',value:data?.paymentTrackingAvailable ? paidProspectIds.size : '—',icon:HandCoins},{label:'Reply rate',value:`${replyRate}%`,icon:MailCheck}].map(item=><Card key={item.label} className="p-5"><div className="flex items-center justify-between"><div><p className="text-2xl font-bold text-slate-800">{item.value}</p><p className="mt-1 text-sm text-slate-500">{item.label}</p></div><item.icon className="h-5 w-5 text-slate-400"/></div></Card>)}

@@ -6,6 +6,7 @@ import {
   isTrustedPushEndpoint,
   normalizedEmail,
   notificationContent,
+  bounceReason,
   providerEmailStatus,
   retryUnmatchedEvent,
   shouldApplyProviderEmailStatus,
@@ -345,7 +346,7 @@ serve(async (request) => {
 
       if (['bounced', 'complained', 'suppressed'].includes(providerStatus) && messageRecipient) {
         const eventDetail = providerStatus === 'bounced'
-          ? event.data?.bounce?.message
+          ? bounceReason(event.data?.bounce)
           : providerStatus === 'suppressed'
             ? event.data?.suppressed?.message
             : null
@@ -353,9 +354,7 @@ serve(async (request) => {
           ? eventDetail.trim().slice(0, 500)
           : providerStatus === 'complained'
             ? 'Recipient marked the email as spam.'
-            : providerStatus === 'bounced'
-              ? 'Resend reported a permanent email bounce.'
-              : 'Resend suppressed this recipient.'
+            : 'Resend suppressed this recipient.'
         const { error: suppressionError } = await supabase.from('suppression_list').upsert({
           user_id: sentMessage.user_id,
           email: messageRecipient,
@@ -366,6 +365,14 @@ serve(async (request) => {
         if (suppressionError) {
           console.error('Could not add the provider-blocked recipient to the suppression list.', suppressionError.message)
           return jsonResponse({ error: 'Could not suppress the provider-blocked recipient.' }, 500)
+        }
+        // A reconciliation can arrive first. Enrich only its generic bounce reason.
+        if (providerStatus === 'bounced' && event.data?.bounce) {
+          const { error: detailError } = await supabase.from('suppression_list')
+            .update({ reason })
+            .eq('user_id', sentMessage.user_id).eq('normalized_email', messageRecipient)
+            .eq('source', 'resend_bounced').eq('reason', 'Resend reported bounced during delivery reconciliation.')
+          if (detailError) return jsonResponse({ error: 'Could not save bounce details.' }, 500)
         }
       }
 

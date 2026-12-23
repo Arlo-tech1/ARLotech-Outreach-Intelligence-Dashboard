@@ -150,3 +150,12 @@ export function validatedDeliveryStatus(
   const next = type && providerEmailStatus(type)
   return next && shouldApplyProviderEmailStatus(saved.status, next) ? next : null
 }
+
+// Preserve the provider classification even when the webhook omits the SMTP text.
+export function bounceReason(detail?: { type?: string; subType?: string; message?: string }) {
+  const clean = (value: unknown) => typeof value === 'string' ? value.replace(/\s+/g, ' ').trim() : ''
+  const kind = [clean(detail?.type), clean(detail?.subType)].filter(Boolean).join(' / ')
+  const text = clean(detail?.message)
+  return [kind && 'Bounce (' + kind + ')', text].filter(Boolean).join(' · ').slice(0, 500)
+    || 'Resend reported a bounce without a reason.'
+}

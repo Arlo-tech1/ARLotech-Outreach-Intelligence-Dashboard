@@ -1,3 +1,5 @@
+import { RecipientReview } from '@/components/dashboard/RecipientReview'
+import { domainReminder, hasDuplicateMailboxes, mailbox, needsDomainReview, recipientIssue } from '@/lib/recipientReview'
 import { loadPages } from '@/lib/pages'
 import { useState, useRef, useEffect } from 'react'
 import { useSearchParams } from 'react-router-dom'
@@ -130,6 +132,7 @@ interface AiDraftChatMessage {
 }
 
 interface GeneratedOutreachPreview extends OutreachPreview {
+  reviewedEmail: string
   generatedDraft: GeneratedEmailDraft
   minimalFormat: boolean
   aiApproach?: AiEmailApproach
@@ -487,6 +490,7 @@ export function EmailDraftsPage() {
   const hasReply = (prospect: OutreachProspect) => repliedProspects.has(prospect.id) ||
     repliedEmails.has(prospect.email?.trim().toLowerCase() || '')
   const replyReason = 'This prospect has replied. Continue the conversation in Replies.'
+  const manualIssue = recipientIssue(manualRecipient)
   const manualRecipientDoNotContact = blockedAddresses.has(manualRecipient.trim().toLowerCase())
   const selectedManualProspect = prospectOptions.find((prospect) => prospect.id === prospectId)
   const draftQuality = assessEmailQuality({
@@ -504,6 +508,8 @@ export function EmailDraftsPage() {
     if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(prospect.email.trim())) return 'Invalid email address'
     if (prospect.do_not_contact || prospect.status === 'Do Not Contact' || blockedAddresses.has(prospect.email?.trim().toLowerCase() || '')) return 'Do not contact'
     if (suppressedEmails.has(prospect.email.trim().toLowerCase())) return 'On suppression list'
+    const issue = recipientIssue(prospect.email)
+    if (issue) return issue
     if (inboundReplyLoading) return 'Checking reply history'
     if (inboundReplyError) return 'Could not verify recent reply status'
     if (hasReply(prospect)) return replyReason
@@ -522,12 +528,14 @@ export function EmailDraftsPage() {
     }
     return null
   }
-  const getDraftBlockReason = (prospect: OutreachProspect) => {
+  const draftRestriction = (prospect: OutreachProspect) => {
     if (prospect.do_not_contact || prospect.status === 'Do Not Contact' || blockedAddresses.has(prospect.email?.trim().toLowerCase() || '')) return 'Do not contact'
     if (suppressedEmails.has(prospect.email?.trim().toLowerCase() || '')) return 'On suppression list'
     if (hasReply(prospect)) return replyReason
     return prospect.website?.trim() ? null : 'No website link'
   }
+  const getDraftBlockReason = (prospect: OutreachProspect) =>
+    draftRestriction(prospect) || (prospect.email?.trim() ? recipientIssue(prospect.email) : null)
 
   const hasPreviousSend = (prospect: OutreachProspect) =>
     alreadyEmailedProspects.has(prospect.id) ||
@@ -554,6 +562,8 @@ export function EmailDraftsPage() {
     if (prospect.do_not_contact || prospect.status === 'Do Not Contact' || blockedAddresses.has(prospect.email?.trim().toLowerCase() || '')) return 'This prospect is marked Do Not Contact.'
     if (suppressedEmails.has(prospect.email.trim().toLowerCase())) return 'This address is on the suppression list.'
     if (hasReply(prospect)) return replyReason
+    const issue = recipientIssue(prospect.email)
+    if (issue) return issue
     if (prospect.website) {
       const eligibilityReason = getOutreachBlockReason(prospect)
       if (eligibilityReason) return eligibilityReason
@@ -569,9 +579,16 @@ export function EmailDraftsPage() {
     return null
   }
 
-  const reviewCandidates = emailOutreachProspectRows.filter(p =>
-    p.status === 'New' && p.email?.trim() && !hasPreviousSend(p) && !getDraftBlockReason(p) &&
+  const contactsLoading = outreachProspectsLoading || outreachAnalysesLoading || suppressionLoading ||
+    sentHistoryLoading || inboundReplyLoading
+  const contactsError = outreachProspectsError || outreachAnalysesError || suppressionError || sentHistoryError || inboundReplyError
+  const uncheckedContacts = contactsLoading || contactsError ? [] : emailOutreachProspectRows.filter(p =>
+    p.status === 'New' && p.email?.trim() && !hasPreviousSend(p) && !draftRestriction(p) &&
     hasMatchingWebsiteAnalysis(p, analysisByProspect.get(p.id)))
+  const reviewCandidates = uncheckedContacts.filter(p => !recipientIssue(p.email))
+  const duplicateWarning = 'Choose one prospect per email address. Two selected contacts share a mailbox.'
+  const prospectFor = (id?: string | null) => outreachProspectRows.find(p => p.id === id)
+  const draftMailbox = (draft: EmailDraft) => mailbox(prospectFor(draft.prospect_id)?.email)
   const visibleProspects = (reviewOnly ? reviewCandidates : emailOutreachProspectRows).filter(p =>
     [p.business_name, p.email, p.website].some(field => field?.toLowerCase().includes(outreachSearch.trim().toLowerCase())))
 
@@ -605,6 +622,10 @@ export function EmailDraftsPage() {
     const selectedProspects = emailOutreachProspectRows.filter((prospect: OutreachProspect) =>
       validSelectedOutreachIds.includes(prospect.id),
     )
+    if (hasDuplicateMailboxes(selectedProspects.map(p => p.email))) {
+      toast.error(duplicateWarning)
+      return
+    }
     if (selectedProspects.length === 0) {
       toast.error('Select at least one eligible prospect.')
       return
@@ -617,7 +638,7 @@ export function EmailDraftsPage() {
       toast.error(`Generate AI drafts for up to ${MAX_AI_GENERATION_BATCH_SIZE} prospects at a time. The rule-based fallback can prepare up to ${MAX_OUTREACH_BATCH_SIZE}.`)
       return
     }
-    const blockedProspects = selectedProspects.filter(getDraftBlockReason)
+    const blockedProspects = selectedProspects.filter(p => getDraftBlockReason(p))
     if (blockedProspects.length > 0) {
       toast.error('Remove ineligible prospects before preparing the batch.')
       return
@@ -726,6 +747,7 @@ export function EmailDraftsPage() {
         return {
           preview: {
             ...preview,
+            reviewedEmail: mailbox(prospect.email),
             minimalFormat: followUpStage === 'none' && !shouldAttachReport,
             analysis_id: generatedAnalysisId,
             subject: generatedSubject,
@@ -959,9 +981,13 @@ export function EmailDraftsPage() {
       const pendingPreviews = outreachPreviews.filter((preview) => !alreadySentIds.has(preview.prospect_id))
       if (!pendingPreviews.length) throw new Error('There are no unsent emails remaining in this batch.')
 
+      if (hasDuplicateMailboxes(pendingPreviews.map(p => p.reviewedEmail))) throw new Error(duplicateWarning)
       const emailPayload = await Promise.all(pendingPreviews.map(async (preview) => {
         const prospect = outreachProspectRows.find((item: OutreachProspect) => item.id === preview.prospect_id)
         if (!prospect) throw new Error('A selected prospect is no longer available.')
+        if (preview.reviewedEmail !== mailbox(prospect.email)) {
+          throw new Error('A recipient changed after preview. Regenerate the batch and review the addresses.')
+        }
         const blockReason = getOutreachBlockReason(prospect)
         if (blockReason) throw new Error(`${prospect.business_name}: ${blockReason}.`)
         const analysis = analysisByProspect.get(prospect.id)
@@ -1007,6 +1033,7 @@ export function EmailDraftsPage() {
         return {
           prospect_id: prospect.id,
           campaign_id: outreachCampaignId || null,
+          expected_recipient: preview.reviewedEmail,
           subject: preview.subject,
           body: preview.body,
           ...(attachmentContent
@@ -1129,6 +1156,7 @@ export function EmailDraftsPage() {
       if (!emailAddress || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(emailAddress)) {
         throw new Error('Enter a valid recipient email address.')
       }
+      if (manualIssue) throw new Error(manualIssue)
       if (inboundReplyLoading) throw new Error('Wait for recent reply status to finish loading before sending.')
       if (inboundReplyError) throw new Error('Could not verify whether this recipient has replied. Try again before sending.')
       if (repliedEmails.has(emailAddress)) {
@@ -1199,6 +1227,7 @@ export function EmailDraftsPage() {
         throw new Error('Select only one draft per prospect in a bulk send.')
       }
 
+      if (hasDuplicateMailboxes(draftsToSend.map(draftMailbox))) throw new Error(duplicateWarning)
       const emailPayload = await mapWithConcurrency(draftsToSend, 2, async (draft) => {
         const blockReason = getSavedDraftSendBlockReason(draft)
         if (blockReason) throw new Error(`${draft.subject || 'Draft'}: ${blockReason}`)
@@ -1229,6 +1258,7 @@ export function EmailDraftsPage() {
           minimalFormat,
           payload: {
             prospect_id: prospect.id,
+            expected_recipient: mailbox(prospect.email),
             campaign_id: draft.campaign_id || null,
             subject: draft.subject.trim(),
             body: draft.body.trim(),
@@ -1539,7 +1569,7 @@ export function EmailDraftsPage() {
   })
   const eligibleFilteredDrafts = filteredDraftRows.filter((draft) => !getSavedDraftSendBlockReason(draft))
   const selectableFilteredDrafts = eligibleFilteredDrafts
-    .filter((draft, index, list) => list.findIndex((item) => item.prospect_id === draft.prospect_id) === index)
+    .filter((draft, index, list) => list.findIndex(item => draftMailbox(item) === draftMailbox(draft)) === index)
     .slice(0, MAX_OUTREACH_BATCH_SIZE)
   const selectedDrafts = selectedDraftIds.flatMap((id) => {
     const draft = draftRows.find((item) => item.id === id)
@@ -1564,6 +1594,10 @@ export function EmailDraftsPage() {
       toast.error(`${blockedDraft.subject || 'Draft'}: ${getSavedDraftSendBlockReason(blockedDraft)}`)
       return
     }
+    if (hasDuplicateMailboxes(draftsToSend.map(draftMailbox))) {
+      toast.error(duplicateWarning)
+      return
+    }
     const duplicateProspect = new Set(draftsToSend.map((draft) => draft.prospect_id)).size !== draftsToSend.length
     if (duplicateProspect) {
       toast.error('Select only one draft per prospect in a bulk send.')
@@ -1576,7 +1610,8 @@ export function EmailDraftsPage() {
     const warning = previouslyContacted.length
       ? `\n\nPreviously contacted:\n${previouslyContacted.join('\n')}\nReview these messages carefully before resending.`
       : ''
-    if (window.confirm(`Send ${draftsToSend.length} saved email${draftsToSend.length === 1 ? '' : 's'} now?${warning}`)) {
+    const domains = domainReminder(draftsToSend.map(d => prospectFor(d.prospect_id) || {}))
+    if (window.confirm(`Send ${draftsToSend.length} saved email${draftsToSend.length === 1 ? '' : 's'} now?${warning}${domains}`)) {
       savedDraftSendMutation.mutate(draftsToSend)
     }
   }
@@ -1625,6 +1660,9 @@ export function EmailDraftsPage() {
             className="w-full rounded-lg border border-slate-300 px-3 py-2 text-sm focus:border-arlotech focus:outline-none focus:ring-2 focus:ring-arlotech/20"
           />
         </label>
+        {manualRecipient.trim() && manualIssue && (
+          <p role="status" className="work-notice">Outreach blocked · {manualIssue}</p>
+        )}
         {manualRecipient.trim() && suppressedEmails.has(manualRecipient.trim().toLowerCase()) && (
           <p className="text-sm text-red-700">
             This address is on your suppression list and cannot be contacted.
@@ -1692,7 +1730,7 @@ export function EmailDraftsPage() {
           <Button
             disabled={
               manualSendMutation.isPending ||
-              !manualRecipient.trim() ||
+              !!manualIssue ||
               !manualSubject.trim() ||
               !manualBody.trim() ||
               !manualComplianceConfirmed ||
@@ -1948,6 +1986,10 @@ export function EmailDraftsPage() {
                           return !!currentProspect && !getDraftBlockReason(currentProspect)
                         })
                         if (eligibleCurrent.includes(prospect.id)) return eligibleCurrent.filter((id) => id !== prospect.id)
+                        if (prospect.email && eligibleCurrent.some(id => mailbox(prospectFor(id)?.email) === mailbox(prospect.email))) {
+                          toast.error(duplicateWarning)
+                          return eligibleCurrent
+                        }
                         if (eligibleCurrent.length >= MAX_OUTREACH_BATCH_SIZE) {
                           toast.error(`Select up to ${MAX_OUTREACH_BATCH_SIZE} prospects per batch.`)
                           return eligibleCurrent
@@ -1967,6 +2009,7 @@ export function EmailDraftsPage() {
                       )}
                     </span>
                     <span className="block break-all text-xs text-slate-500">{prospect.email || 'No email address'}</span>
+                    {needsDomainReview(prospect) && <span className="text-xs text-amber-800">Confirm the email domain belongs to this business.</span>}
                     <span className="mt-1 block text-xs text-slate-500">
                       {draftBlockReason
                         ? draftBlockReason
@@ -2031,6 +2074,7 @@ export function EmailDraftsPage() {
                     <div className="min-w-0">
                       <p className="break-words text-sm font-medium text-slate-800">{prospect.business_name}</p>
                       <p className="break-all text-xs text-slate-500">{prospect.email}</p>
+                      {needsDomainReview(prospect) && <p className="work-notice">Email domain differs from the website. Check this address before sending.</p>}
                       {preview.aiApproach && (
                         <p className="mt-1 text-xs text-slate-600">
                           Generic AI outreach · {{
@@ -2330,7 +2374,8 @@ export function EmailDraftsPage() {
                   const warning = previouslyContacted.length
                     ? `\n\nPreviously contacted:\n${previouslyContacted.join('\n')}\n\nDo you want to resend to these recipients?`
                     : ''
-                  if (window.confirm(`Send these ${outreachPreviews.length} individual emails now?${warning}`)) {
+                  const domains = domainReminder(outreachPreviews.map(p => prospectFor(p.prospect_id) || {}))
+                  if (window.confirm(`Send these ${outreachPreviews.length} individual emails now?${warning}${domains}`)) {
                     sendOutreachMutation.mutate()
                   }
                 }}
@@ -2380,11 +2425,15 @@ export function EmailDraftsPage() {
 
       </div>
       <div hidden={view !== 'saved'} className="space-y-4">
-      {!showForm && reviewCandidates.length > 0 && <div className="work-panel work-heading">
-        <div><h2>{reviewCandidates.length} new {reviewCandidates.length === 1 ? 'prospect' : 'prospects'} to review</h2>
-          <p>Each has an email address and a saved website audit. Review the findings before drafting.</p></div>
-        <button type="button" className="work-quiet" onClick={() => { setReviewOnly(true); setOutreachSearch(''); setView('outreach') }}>Review prospects</button>
-      </div>}
+      {!showForm && (contactsError
+        ? <p className="work-notice" role="alert">Could not check recipients. Refresh before sending.</p>
+        : contactsLoading
+          ? <small role="status">Checking recipients…</small>
+          : <RecipientReview contacts={uncheckedContacts} onReview={() => {
+              setReviewOnly(true)
+              setOutreachSearch('')
+              setView('outreach')
+            }} />)}
       {showForm && <div ref={editor} className="scroll-mt-4">
         <Card className="space-y-4 p-6">
           <div className="flex items-center justify-between">
@@ -2567,6 +2616,10 @@ export function EmailDraftsPage() {
                   {draftCampaign ? ` · Campaign: ${draftCampaign.name}` : ''}
                   {draft.website_analysis_id ? ` · Audit: ${draftAnalysis?.website_url || 'linked audit'}` : ''}
                 </p>
+                {draftProspect?.email && <p className="mt-1 break-all text-xs text-slate-600">{draftProspect.email}</p>}
+                {draftProspect && needsDomainReview(draftProspect) && draft.status !== 'sent' && (
+                  <p className="mt-1 text-xs text-amber-800">Email domain differs from the website. Confirm the address.</p>
+                )}
                 {sendBlockReason && draft.status !== 'sent' && (
                   <p className="mt-1 text-xs text-amber-700">{sendBlockReason}</p>
                 )}
@@ -2593,10 +2646,10 @@ export function EmailDraftsPage() {
                       setSelectedDraftIds((current) => {
                         if (!checked) return current.filter((id) => id !== draft.id)
                         const duplicate = current.some((id) =>
-                          draftRows.some((item) => item.id === id && item.prospect_id === draft.prospect_id),
+                          draftRows.some((item) => item.id === id && draftMailbox(item) === draftMailbox(draft)),
                         )
                         if (duplicate) {
-                          toast.error('Select only one draft per prospect in a bulk send.')
+                          toast.error('Select only one draft per email address in a bulk send.')
                           return current
                         }
                         if (current.length >= MAX_OUTREACH_BATCH_SIZE) {

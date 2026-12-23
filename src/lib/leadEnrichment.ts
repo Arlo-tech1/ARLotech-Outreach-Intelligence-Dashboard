@@ -1,3 +1,5 @@
+import { changedAuditDestination } from '@/lib/workspaceStatus'
+import { firstUsableEmail } from '@/lib/recipientReview'
 import { supabase, getCurrentUserId } from '@/lib/supabase'
 import {
   analyzeWebsite,
@@ -42,7 +44,7 @@ export async function recordFailedWebsiteAnalysis(prospect: Prospect, errorMessa
 
 export async function enrichProspectContacts(
   prospect: Prospect,
-  extractedContent?: Pick<ExtractedContent, 'contacts' | 'location'>,
+  extractedContent?: Pick<ExtractedContent, 'contacts' | 'location'> & { finalUrl?: string },
 ): Promise<{ email: string | null; phone: string | null; city: string | null; country: string | null }> {
   let email = prospect.email
   let phone = prospect.phone
@@ -50,15 +52,18 @@ export async function enrichProspectContacts(
   let country = prospect.country
   if (!prospect.website) return { email, phone, city, country }
   const content = extractedContent ?? await extractContent(prospect.website)
+  if (changedAuditDestination(prospect.website, content.finalUrl)) {
+    throw new Error('The website redirects to a different domain. Verify the business before importing contacts.')
+  }
   const contacts = content.contacts
   const emails = contacts?.emails ?? []
   const phones = contacts?.phones ?? []
-  const extractedEmail = emails.find((value) => /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(value.trim()))
+  const extractedEmail = firstUsableEmail(emails)
   const extractedPhone = phones.find((value) => {
     const digits = value.replace(/\D/g, '')
     return digits.length >= 7 && digits.length <= 15
   })
-  if (extractedEmail) email = extractedEmail.trim().toLowerCase()
+  if (extractedEmail && !email?.trim()) email = extractedEmail
   if (extractedPhone) phone = extractedPhone.trim()
   if (!city?.trim() && content.location?.city.trim()) city = content.location.city.trim()
   if (!country?.trim() && content.location?.country.trim()) country = content.location.country.trim()

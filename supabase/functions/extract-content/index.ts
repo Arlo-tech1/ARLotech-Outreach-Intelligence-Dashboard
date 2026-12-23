@@ -8,7 +8,7 @@ import { extractContactDetails } from './contactDetails.ts'
 const MAX_HTML_BYTES = 2_000_000
 const MAX_REDIRECTS = 5
 const FETCH_TIMEOUT_MS = 10_000
-const httpClient = Deno.createHttpClient({ allowHttp1: true, allowHttp2: false })
+const httpClient = Deno.createHttpClient({ http1: true, http2: false })
 
 const corsHeaders = {
   'Access-Control-Allow-Origin': '*',
@@ -202,7 +202,8 @@ serve(async (req) => {
     const { html, finalUrl, status } = await fetchPublicPage(parsed.href)
     const contactPages = await Promise.all(findContactPageUrls(html, finalUrl).map(async (contactUrl) => {
       try {
-        return await fetchPublicPage(contactUrl)
+        const page = await fetchPublicPage(contactUrl)
+        return new URL(page.finalUrl).origin === new URL(finalUrl).origin ? page : null
       } catch (error) {
         console.warn('Unable to inspect contact page:', contactUrl, error)
         return null

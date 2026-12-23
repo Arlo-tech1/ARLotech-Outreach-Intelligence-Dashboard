@@ -1,3 +1,4 @@
+import { mailbox, recipientIssue } from '@/lib/recipientReview'
 import { useState } from 'react'
 import { Link } from 'react-router-dom'
 import { ArrowUpRight, CheckCircle2, ChevronDown, ChevronLeft, ChevronRight, RefreshCw, Search, TriangleAlert } from 'lucide-react'
@@ -5,7 +6,8 @@ import { deliveryLabels, deliverySummary, type DeliveryState, type DeliveryRow }
 
 export type DeliveryCheck = { checked: number; updated: number; webhook: string; warning?: string }
 
-export function DeliveryPanel({ rows, onCheck, pending, result, error, asOf }: {
+export function DeliveryPanel({ rows, bounceReasons, onCheck, pending, result, error, asOf }: {
+  bounceReasons?: Map<string, string>
   rows: DeliveryRow[]; onCheck: () => void; pending: boolean; result?: DeliveryCheck; error?: Error; asOf: number
 }) {
   const [filter, setFilter] = useState<DeliveryState | 'all'>('all')
@@ -13,6 +15,15 @@ export function DeliveryPanel({ rows, onCheck, pending, result, error, asOf }: {
   const [expanded, setExpanded] = useState(false)
   const [page, setPage] = useState(0)
   const { counts, messages } = deliverySummary(rows)
+  const bounced = messages.filter(m => m.outcome === 'bounced')
+  const flagged = bounced.filter(m => !!recipientIssue(m.recipient_email)).length
+  const bounceNote = (email?: string | null) => {
+    const reason = bounceReasons?.get(mailbox(email))
+    const issue = recipientIssue(email)
+    const detail = reason && !/during delivery reconciliation/i.test(reason)
+      ? 'Suppression reason · ' + reason : 'No detailed bounce reason recorded'
+    return issue ? detail + ' · Address check · ' + issue : detail
+  }
   const overdue = messages.filter(m => m.outcome === 'sent' && Date.parse(m.sent_at || '') <= asOf - 86400000).length
   const filtered = messages.filter(m => (filter === 'all' || m.outcome === filter) &&
     (m.recipient_email || '').toLowerCase().includes(query.toLowerCase().trim()))
@@ -35,7 +46,18 @@ export function DeliveryPanel({ rows, onCheck, pending, result, error, asOf }: {
         <span><i data-outcome={key}/>{deliveryLabels[key]}</span><strong>{counts[key]}</strong>
       </button>)}
     </div>
-    {overdue > 0 && <div className="work-notice"><TriangleAlert size={16}/><span>{overdue} {overdue === 1 ? 'message has' : 'messages have'} no confirmed outcome after 24 hours. <a href="https://resend.com/webhooks" target="_blank" rel="noreferrer">Review webhooks ↗</a></span></div>}
+    {bounced.length > 0 && <div className="bounce-summary">
+      <div><strong>{(100 * bounced.length / messages.length).toFixed(1)}% bounced</strong>
+        <small>{bounced.length} of {messages.length} submitted · {flagged} with address flags</small>
+      </div>
+      <button type="button" className="work-link" onClick={() => {
+        setFilter('bounced')
+        setQuery('')
+        setPage(0)
+        setExpanded(true)
+      }}>Review bounces <ArrowUpRight size={15}/></button>
+    </div>}
+    {overdue > 0 && <div className="work-notice"><TriangleAlert size={16}/><span>{overdue} {overdue === 1 ? 'message has' : 'messages have'} no confirmed outcome after 24 hours. An open alone does not confirm delivery.</span></div>}
     <div aria-live="polite">
       {error ? <div className="work-notice">{error.message}</div> : result && <div className="check-result" role="status">
         <CheckCircle2 size={17}/><span><b>{result.checked} matched · {result.updated} updated.</b> {result.webhook} {result.warning}</span>
@@ -56,7 +78,9 @@ export function DeliveryPanel({ rows, onCheck, pending, result, error, asOf }: {
         </select>
       </div>
       {filtered.slice(current*8,current*8+8).map(m => <Link className="delivery-line" key={m.id} to={'/replies?messageId=' + encodeURIComponent(m.id)}>
-        <strong>{m.recipient_email || 'Unknown recipient'}</strong>
+        <strong>{m.recipient_email || 'Unknown recipient'}
+          {m.outcome === 'bounced' && <span className="delivery-detail">{bounceNote(m.recipient_email)}</span>}
+        </strong>
         <small>{m.sent_at && new Date(m.sent_at).toLocaleDateString('en-GB', { day: 'numeric', month: 'short', year: 'numeric' })}</small>
         <span><i data-outcome={m.outcome}/>{deliveryLabels[m.outcome]}</span><ArrowUpRight size={15}/>
       </Link>)}

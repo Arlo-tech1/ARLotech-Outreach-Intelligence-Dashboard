@@ -7,9 +7,9 @@ export function extractContactDetails(
   pageUrl: string,
   language: string | null,
 ) {
-  const htmlEmails = extractEmailAddresses(htmlSources)
+  const htmlEmails = extractEmailAddresses(htmlSources, pageUrl)
   return {
-    emails: htmlEmails.length > 0 ? htmlEmails : extractEmailAddresses(scriptSources),
+    emails: htmlEmails.length > 0 ? htmlEmails : extractEmailAddresses(scriptSources, pageUrl, true),
     phones: extractPhoneNumbers(htmlSources, pageUrl, language),
   }
 }

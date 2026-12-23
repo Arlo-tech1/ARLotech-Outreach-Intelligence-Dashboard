@@ -1,3 +1,4 @@
+import { needsDomainReview, recipientIssue } from '@/lib/recipientReview'
 import { useState } from 'react'
 import { useParams, useNavigate } from 'react-router-dom'
 import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query'
@@ -213,6 +214,7 @@ export function ProspectDetails() {
     },
     onSuccess: () => {
       toast.success('Prospect updated')
+      queryClient.invalidateQueries({ queryKey: ['growth-center'] })
       setEditing(false)
       queryClient.invalidateQueries({ queryKey: ['/prospect', id] })
       queryClient.invalidateQueries({ queryKey: ['/prospects'] })
@@ -314,6 +316,9 @@ export function ProspectDetails() {
                   onChange={(e) => setForm((f) => ({ ...f, [field]: e.target.value }))}
                   className="w-full rounded-lg border border-slate-300 px-3 py-2 text-sm focus:border-arlotech focus:outline-none focus:ring-2 focus:ring-arlotech/20"
                 />
+                {field === 'email' && form.email && recipientIssue(form.email) && (
+                  <p className="text-xs text-amber-800" role="status">Outreach blocked · {recipientIssue(form.email)}</p>
+                )}
               </div>
             ))}
           </div>
@@ -366,6 +371,13 @@ export function ProspectDetails() {
               <Mail className="mt-0.5 h-4 w-4 shrink-0 text-slate-400" />
               <span className="min-w-0 break-all">{prospect.email || 'Not provided'}</span>
             </p>
+            {prospect.email && (recipientIssue(prospect.email) || needsDomainReview(prospect)) && (
+              <div className="work-notice">
+                {recipientIssue(prospect.email)
+                  ? 'Outreach blocked · ' + recipientIssue(prospect.email)
+                  : 'The email domain differs from the website. Check the business contact page before sending.'}
+              </div>
+            )}
             <p className="flex min-w-0 items-start gap-2 text-slate-600">
               <Phone className="mt-0.5 h-4 w-4 shrink-0 text-slate-400" />
               {prospect.phone ? (

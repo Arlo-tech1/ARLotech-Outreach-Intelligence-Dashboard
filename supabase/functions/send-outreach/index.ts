@@ -1,3 +1,4 @@
+import { hasDuplicateMailboxes, mailbox, recipientIssue } from '../_shared/recipientQuality.ts'
 import { serve } from 'https://deno.land/std@0.168.0/http/server.ts'
 import { createClient } from 'https://esm.sh/@supabase/supabase-js@2'
 import { outreachEmailHtml, sentEmailBody } from '../_shared/outreachEmailTemplate.ts'
@@ -31,6 +32,7 @@ interface OutreachEmail {
   campaign_id?: string | null
   prospect_id?: string
   recipient_email?: string
+  expected_recipient?: string
   manual?: boolean
   subject: string
   body: string
@@ -242,11 +244,18 @@ serve(async (req) => {
     if (prospectError) throw prospectError
 
     const prospectById = new Map((prospects ?? []).map((prospect) => [prospect.id, prospect]))
-    const normalizedEmails = [...new Set(emails.flatMap((email) => {
-      if (email.manual) return email.recipient_email ? [email.recipient_email] : []
-      const recipient = email.prospect_id ? prospectById.get(email.prospect_id)?.email?.trim().toLowerCase() : null
-      return recipient ? [recipient] : []
-    }))]
+    // Resolve destinations from owned rows. A preview is a comparison value only.
+    const reviewedAddresses = emails.map(email => email.manual
+      ? email.recipient_email
+      : prospectById.get(email.prospect_id!)?.email)
+    if (hasDuplicateMailboxes(reviewedAddresses)) {
+      return jsonResponse({ error: 'Two selected prospects share an email address. Choose one per mailbox.' }, 422)
+    }
+    if (emails.some((email, index) => !email.manual && email.expected_recipient !== undefined &&
+      (typeof email.expected_recipient !== 'string' || mailbox(email.expected_recipient) !== mailbox(reviewedAddresses[index])))) {
+      return jsonResponse({ error: 'A recipient changed after review. Refresh and check the addresses again.' }, 409)
+    }
+    const normalizedEmails = reviewedAddresses.map(mailbox).filter(Boolean)
     const { data: suppressedRows, error: suppressionError } = normalizedEmails.length
       ? await supabase
           .from('suppression_list')
@@ -344,6 +353,12 @@ serve(async (req) => {
       }
       if (doNotContactEmails.has(recipient)) {
         results.push({ ...result, error: 'This address belongs to a prospect marked Do Not Contact.' })
+        continue
+      }
+
+      const issue = recipientIssue(recipient)
+      if (issue) {
+        results.push({ ...result, error: issue })
         continue
       }
 
@@ -488,6 +503,7 @@ serve(async (req) => {
         user_id: userId,
         prospect_id: prospect?.id ?? null,
         recipient_email: recipient,
+        sender_email: formatSenderAddress(senderName, fromEmail),
         provider: 'resend',
         provider_message_id: resendBody.id,
         direction: 'outbound',

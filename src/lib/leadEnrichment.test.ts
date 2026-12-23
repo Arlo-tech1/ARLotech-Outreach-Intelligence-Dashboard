@@ -39,14 +39,14 @@ describe('enrichAndAnalyzeProspect', () => {
     invokeMock.mockResolvedValue({ data: {} })
   })
 
-  it('overwrites saved email and phone with contact details found during re-analysis', async () => {
+  it('preserves a saved email when re-analysis finds a different address and a new phone', async () => {
     const prospect: Prospect = {
       id: 'prospect-1',
       user_id: 'user-1',
       business_name: 'Example Business',
       business_name_verified: false,
       contact_name: '',
-      email: 'old@example.com',
+      email: 'old@acme.co.uk',
       website: 'https://example.com',
       normalized_domain: 'example.com',
       business_category: null,
@@ -64,10 +64,10 @@ describe('enrichAndAnalyzeProspect', () => {
     }
 
     await expect(enrichProspectContacts(prospect, {
-      contacts: { emails: ['not an email', 'new@example.com'], phones: ['+1 555 0199'] },
+      contacts: { emails: ['not an email', 'new@acme.co.uk'], phones: ['+1 555 0199'] },
       location: { city: 'Lagos', country: 'Nigeria' },
     })).resolves.toEqual({
-      email: 'new@example.com',
+      email: 'old@acme.co.uk',
       phone: '+1 555 0199',
       city: 'Lagos',
       country: 'Nigeria',
@@ -75,7 +75,7 @@ describe('enrichAndAnalyzeProspect', () => {
     expect(refreshProspectContactsMock).toHaveBeenCalledWith(
       'prospect-1',
       'user-1',
-      { emails: ['not an email', 'new@example.com'], phones: ['+1 555 0199'] },
+      { emails: ['not an email', 'new@acme.co.uk'], phones: ['+1 555 0199'] },
       { city: 'Lagos', country: 'Nigeria' },
     )
   })
@@ -186,4 +186,13 @@ describe('enrichAndAnalyzeProspect', () => {
 
     expect(analyzeWebsiteMock).toHaveBeenCalledWith(prospect.website, prospect.id, false)
   })
+})
+
+it('does not import contacts from a site that redirects to another business', async () => {
+  refreshProspectContactsMock.mockClear()
+  const prospect = { id: 'one', website: 'https://myshop.co.uk', email: null } as Prospect
+  await expect(enrichProspectContacts(prospect, {
+    finalUrl: 'https://other.com', contacts: { emails: ['team@other.com'], phones: [] },
+  })).rejects.toThrow('different domain')
+  expect(refreshProspectContactsMock).not.toHaveBeenCalled()
 })
