@@ -5,3 +5,6 @@ verify_jwt = false
 
 [functions.unsubscribe]
 verify_jwt = false
+[functions.aoid-worker]
+# Authenticated with a database-generated one-use token, not a user JWT.
+verify_jwt = false

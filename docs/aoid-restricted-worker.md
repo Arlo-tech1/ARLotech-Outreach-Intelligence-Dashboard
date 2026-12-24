@@ -1,0 +1,34 @@
+# AOID restricted background worker
+
+This server-side worker processes owner-scoped jobs without a personal browser login. The connected database operator discovers and saves qualified company records, reviews personalized drafts, and dispatches only the intended jobs. The worker never searches public directories, harvests addresses, modifies recipient permissions, changes the owner's login, or automatically loops over leads.
+
+## Security model
+
+- Worker control, verified consent and job tables have RLS enabled with no browser policies or grants. The service role is server-only; the authorized database operator owns dispatch. The worker is disabled until a control row is explicitly enabled for the intended owner.
+- Each enqueue call checks ownership, enabled state, per-day limit and job type. It generates a fresh 256-bit one-use token and stores only the hash. The authorized database operator passes the token directly to the fixed Edge Function over HTTPS; no shared database HTTP queue or long-lived credential is used. The token expires in three minutes and is discarded on atomic claim. No public client credential, indefinite session, or raw endpoint access is granted. The worker receives only a job ID plus token.
+- An audit job uses only the prospect's previously verified website, checks its public destination, runs bounded mobile and desktop homepage lab requests against PageSpeed, and accepts only four valid category scores matching that website. Visual scoring, screenshots and full-functionality tests remain separate. Results are provisional and report limitations; existing manual findings are preserved.
+- A send job requires documented explicit Arlotech marketing/audit opt-in for the exact current mailbox, an owned approved draft, an unchanged review digest, and the existing AOID recipient/suppression/reply/audit/attachment/identity/unsubscribe controls. It does not accept arbitrary message body or recipient input. No prospect with an unknown consent, DNC, or changed address is sent to. Sending is individually reserved by normalized mailbox, at most 20 jobs per local day, and previously contacted recipients are excluded. No retry after ambiguous send; check provider state manually.
+- To pause, set enabled=false for the owner; to pause just email, set sending_enabled=false. Jobs already executing recheck control, consent and reviewed content immediately before outbound mail. No existing authentication or RLS is weakened. Only verified recipient opt-in may be recorded; never infer it from a listing.
+
+## Operator workflow
+
+Prepare an audit with `select * from public.aoid_worker_prepare(<owner_uuid>, <owned_prospect_uuid>, 'audit');`. Pass the returned prepared_id as job_id and one_time_token as token in a single HTTPS POST to the exact project's /functions/v1/aoid-worker endpoint, then read the job row state/result. Never log or display the ephemeral token, save it in a note, or retry after the token was claimed. Do not resend an ambiguous job. For outbound, an authorized operator must first verify actual sourced explicit opt-in and enter the matching consent record, then save and review a draft with status approved and approved_at; call `aoid_worker_prepare(owner, prospect, 'send', draft_id)` and dispatch once the same way. The worker revalidates the draft hash and consent before the existing sending handler. Keep no-website prospects for research where no official independent site is found; no fabricated audit.
+
+Existing public `send-outreach` endpoint remains authenticated via user JWT. Its handler is shared only by server code and the worker. The new edge endpoint uses the single-use job token, not a browser session. Deploy only the new worker and (when desired) the unchanged public wrapper. Deploying requires the existing configured PageSpeed and Resend secrets, not exposing them to the operator.
+
+Safe test: enable audit only, queue a test on an existing verified public site, verify saved scores or honest unavailable status. Try the send enqueue for a DNC/unconsented pilot and verify rejection before any network send. Do not send a live test email. Verify unauthorized HTTP POST returns 401 and there are no public grants. A working audit is not evidence of live email delivery.
+
+## Reviewed audit PDFs on first contact (worker v2)
+
+The operator can generate a compact Arlotech report from the current owned completed audit, without contacting the business:
+
+```sh
+npm ci
+node scripts/render-worker-reports.mjs /private/path/reviewed-audit-snapshots.json /private/path/reports
+```
+
+The input is an array of `{ prospect, analysis, selected_finding_ids }`; each snapshot includes the owned IDs, exact website, audit version timestamp, completed status, measured categories and selected evidence-backed findings. Select two or at most four relevant, reviewed findings. The offline generator uses the existing Arlotech layout, the local brand asset, saved scores and explicitly selected evidence; it performs no network requests. Inspect every rendered page and its factual claims. Do not store the input or the PDFs in Git. No-site prospects must not receive an audit PDF.
+
+Store the reviewed PDF in the private `aoid_worker_reports` table using the exact owned draft, prospect, current completed audit, exact `audit_updated_at`, business name, website, valid filename, base64 content and SHA-256 hex of that base64 string (not decoded bytes). Store SHA-256 hex of the reviewed draft subject + ASCII unit separator (character 31) + body as `reviewed_draft_digest`, and set `reviewed_at` only after the human/operator has reviewed the actual rendered PDF and entire draft. Keep unconsented research drafts in `draft` status, recipient blank and do-not-contact enabled. Never claim a report is included unless the exact reviewed file is actually bound. The PDF must be below 700,000 base64 characters (~525 KB raw), use PDF magic and a valid EOF, and contain no active actions.
+
+The private prepare function verifies ownership, active explicit opt-in, current audit revision, exact body/subject binding, and file hash, then includes the report ID, filename, hash, audit ID, UTC microsecond audit revision, business and website in the job digest. The worker verifies all of these again immediately before the shared single-send handler, refuses missing/changed/oversized/unmatched files and unconsented recipients, and uses the existing non-minimal report format **only** with a bound report. Plain text remains supported when there is no attachment claim. The stored report is not a public URL and is not regenerated at dispatch time. To revise a report, re-render and re-review the whole package; never retry an ambiguous or already reserved send. Existing endpoint and UI authentication are unchanged. A synthetic rolled-back SQL check and mocked transport exercise this path; no test mail to an actual prospect is allowed.
