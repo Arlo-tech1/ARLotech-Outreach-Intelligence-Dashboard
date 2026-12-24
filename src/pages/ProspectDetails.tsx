@@ -1,3 +1,4 @@
+import { researchedBusinessEmail } from '@/lib/publicEmailResearch'
 import { needsDomainReview, recipientIssue } from '@/lib/recipientReview'
 import { useState } from 'react'
 import { useParams, useNavigate } from 'react-router-dom'
@@ -369,8 +370,13 @@ export function ProspectDetails() {
           <div className="space-y-2 text-sm">
             <p className="flex min-w-0 items-start gap-2 text-slate-600">
               <Mail className="mt-0.5 h-4 w-4 shrink-0 text-slate-400" />
-              <span className="min-w-0 break-all">{prospect.email || 'Not provided'}</span>
+              <span className="min-w-0 break-all">{prospect.email || 'No sending address assigned'}</span>
             </p>
+            <div className="rounded-md bg-slate-50 p-2">
+              <p className="text-xs font-semibold text-slate-700">Public business email (research)</p>
+              <p className="break-all text-sm text-slate-600">{researchedBusinessEmail(prospect.notes) || 'Not verified'}</p>
+              <p className="text-xs text-slate-500">Published contact information is not permission to send marketing email.</p>
+            </div>
             {prospect.email && (recipientIssue(prospect.email) || needsDomainReview(prospect)) && (
               <div className="work-notice">
                 {recipientIssue(prospect.email)

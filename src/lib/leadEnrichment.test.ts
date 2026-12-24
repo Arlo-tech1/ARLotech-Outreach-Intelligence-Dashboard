@@ -39,7 +39,7 @@ describe('enrichAndAnalyzeProspect', () => {
     invokeMock.mockResolvedValue({ data: {} })
   })
 
-  it('preserves a saved email when re-analysis finds a different address and a new phone', async () => {
+  it('does not return a sending address as research or overwrite an existing phone', async () => {
     const prospect: Prospect = {
       id: 'prospect-1',
       user_id: 'user-1',
@@ -67,8 +67,8 @@ describe('enrichAndAnalyzeProspect', () => {
       contacts: { emails: ['not an email', 'new@acme.co.uk'], phones: ['+1 555 0199'] },
       location: { city: 'Lagos', country: 'Nigeria' },
     })).resolves.toEqual({
-      email: 'old@acme.co.uk',
-      phone: '+1 555 0199',
+      email: null,
+      phone: '+1 555 0100',
       city: 'Lagos',
       country: 'Nigeria',
     })

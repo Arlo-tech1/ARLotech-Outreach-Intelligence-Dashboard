@@ -4,6 +4,7 @@ import { extractNavigationPages } from './navigation.ts'
 import { extractBusinessLocation } from './location.ts'
 import { findContactPageUrls } from './contactPages.ts'
 import { extractContactDetails } from './contactDetails.ts'
+import { publicBusinessEmail } from './publicBusinessEmail.ts'
 
 const MAX_HTML_BYTES = 2_000_000
 const MAX_REDIRECTS = 5
@@ -297,7 +298,11 @@ serve(async (req) => {
 
     const favicon = linkRel(html, 'icon') || linkRel(html, 'shortcut icon')
 
-    const contacts = extractContactDetails(htmlContactSources, scriptContactSources, finalUrl, lang)
+    const contacts = {
+      ...extractContactDetails(htmlContactSources, scriptContactSources, finalUrl, lang),
+      // Prefer the published contact page, then the homepage. No hidden bundles.
+      publicBusinessEmail: publicBusinessEmail([...contactPages.flatMap(page => page ? [page] : []), { html, finalUrl }], finalUrl),
+    }
 
     const result = {
       url,

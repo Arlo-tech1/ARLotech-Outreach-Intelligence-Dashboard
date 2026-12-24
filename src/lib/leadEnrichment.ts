@@ -1,5 +1,5 @@
 import { changedAuditDestination } from '@/lib/workspaceStatus'
-import { firstUsableEmail } from '@/lib/recipientReview'
+import { researchedBusinessEmail, validPublicBusinessEmail } from '@/lib/publicEmailResearch'
 import { supabase, getCurrentUserId } from '@/lib/supabase'
 import {
   analyzeWebsite,
@@ -46,7 +46,7 @@ export async function enrichProspectContacts(
   prospect: Prospect,
   extractedContent?: Pick<ExtractedContent, 'contacts' | 'location'> & { finalUrl?: string },
 ): Promise<{ email: string | null; phone: string | null; city: string | null; country: string | null }> {
-  let email = prospect.email
+  let email = researchedBusinessEmail(prospect.notes)
   let phone = prospect.phone
   let city = prospect.city
   let country = prospect.country
@@ -56,19 +56,18 @@ export async function enrichProspectContacts(
     throw new Error('The website redirects to a different domain. Verify the business before importing contacts.')
   }
   const contacts = content.contacts
-  const emails = contacts?.emails ?? []
   const phones = contacts?.phones ?? []
-  const extractedEmail = firstUsableEmail(emails)
+  const extractedEmail = validPublicBusinessEmail(contacts?.publicBusinessEmail, prospect.website) ? contacts.publicBusinessEmail.address : undefined
   const extractedPhone = phones.find((value) => {
     const digits = value.replace(/\D/g, '')
     return digits.length >= 7 && digits.length <= 15
   })
   if (extractedEmail && !email?.trim()) email = extractedEmail
-  if (extractedPhone) phone = extractedPhone.trim()
+  if (!phone?.trim() && extractedPhone) phone = extractedPhone.trim()
   if (!city?.trim() && content.location?.city.trim()) city = content.location.city.trim()
   if (!country?.trim() && content.location?.country.trim()) country = content.location.country.trim()
   if (
-    email !== prospect.email ||
+    email !== researchedBusinessEmail(prospect.notes) ||
     phone !== prospect.phone ||
     city !== prospect.city ||
     country !== prospect.country
@@ -89,7 +88,7 @@ export async function enrichAndAnalyzeProspect(
     prospect_id: prospect.id,
     business_name: prospect.business_name,
     website: prospect.website,
-    contact_email: prospect.email,
+    contact_email: researchedBusinessEmail(prospect.notes),
     contact_phone: prospect.phone,
     city: prospect.city,
     country: prospect.country,
