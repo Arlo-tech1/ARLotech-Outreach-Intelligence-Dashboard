@@ -427,19 +427,30 @@ serve(async (request) => {
       console.error('Could not match inbound sender to sent outreach.', matchError.message)
       return jsonResponse({ error: 'Could not match the reply to its sent email.' }, 500)
     }
-    if (!sentMessage) {
-      console.info('Ignoring inbound email because its sender does not match a recorded outreach recipient.')
-      return jsonResponse({ received: true, ignored: true, reason: 'no_matching_outreach' })
+    // This is a single-account inbox today. Accept a new conversation only when
+    // there is exactly one account, so future multi-account setups cannot misroute mail.
+    let inboxUserId = sentMessage?.user_id
+    if (!inboxUserId) {
+      const { data: accounts, error: accountsError } = await supabase.auth.admin.listUsers({ page: 1, perPage: 2 })
+      if (accountsError) {
+        console.error('Could not find the account for a new inbound conversation.', accountsError.message)
+        return jsonResponse({ error: 'Could not route the received email.' }, 503)
+      }
+      if (accounts.users.length !== 1) {
+        console.error('New inbound email needs an unambiguous inbox owner.')
+        return jsonResponse({ error: 'Could not determine the inbox owner.' }, 503)
+      }
+      inboxUserId = accounts.users[0].id
     }
 
     const messageBody = (receivedEmail.text?.trim() || (receivedEmail.html ? htmlToText(receivedEmail.html) : ''))
       .slice(0, MAX_STORED_BODY_LENGTH)
     const receivedAt = receivedEmail.created_at ?? event.data?.created_at ?? event.created_at ?? new Date().toISOString()
     const { data: inserted, error: insertError } = await supabase.from('email_messages').insert({
-      user_id: sentMessage.user_id,
-      campaign_id: sentMessage.campaign_id ?? null,
-      thread_id: sentMessage.thread_id ?? sentMessage.id,
-      prospect_id: sentMessage.prospect_id,
+      user_id: inboxUserId,
+      campaign_id: sentMessage?.campaign_id ?? null,
+      thread_id: sentMessage?.thread_id ?? sentMessage?.id ?? null,
+      prospect_id: sentMessage?.prospect_id ?? null,
       provider: 'resend',
       provider_message_id: emailId,
       sender_email: senderEmail,
@@ -454,7 +465,7 @@ serve(async (request) => {
       return jsonResponse({ error: 'Could not save the received email.' }, 500)
     }
 
-    if (sentMessage.prospect_id) {
+    if (sentMessage?.prospect_id) {
       const { error: prospectStatusError } = await supabase
         .from('prospects')
         .update({ status: 'Replied' })
@@ -470,13 +481,13 @@ serve(async (request) => {
     let receivedId = inserted?.id
     if (!receivedId) {
       const { data: existing, error } = await supabase.from('email_messages').select('id')
-        .eq('user_id', sentMessage.user_id).eq('direction', 'inbound')
+        .eq('user_id', inboxUserId).eq('direction', 'inbound')
         .eq('provider', 'resend').eq('provider_message_id', emailId).maybeSingle()
       if (error || !existing) return jsonResponse({ error: 'Could not locate the saved reply.' }, 500)
       receivedId = existing.id
     }
     await notifyUser(supabase, {
-      userId: sentMessage.user_id,
+      userId: inboxUserId,
       emailMessageId: receivedId,
       eventType,
       emailId,
