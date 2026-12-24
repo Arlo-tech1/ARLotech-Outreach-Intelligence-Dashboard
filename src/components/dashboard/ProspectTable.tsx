@@ -1,3 +1,4 @@
+import { researchedBusinessEmail } from '@/lib/publicEmailResearch'
 import { useNavigate } from 'react-router-dom'
 import { Badge } from '@/components/ui/Badge'
 import { type Prospect } from '@/types'
@@ -38,6 +39,7 @@ export function ProspectTable({
         const suppressionSource = prospect.email
           ? suppressionSources?.get(prospect.email.trim().toLowerCase())
           : undefined
+        const researchEmail = researchedBusinessEmail(prospect.notes)
         const location = [prospect.city, prospect.country].filter(Boolean).join(', ')
         return (
         <div
@@ -69,7 +71,10 @@ export function ProspectTable({
             </div>
             <div className="min-w-0 flex-1">
               <p className="break-words text-sm font-medium leading-5 text-slate-800">{prospect.business_name}</p>
-              <p className="break-all text-xs text-slate-400">{prospect.email || 'No email'}</p>
+              <p className="break-all text-xs text-slate-400">{prospect.email || 'No sending email'}</p>
+              {researchEmail && (
+                <p className="break-all text-xs text-slate-600">Public email (research): {researchEmail}</p>
+              )}
               {showManualContactActions && (
                 <p className="break-all text-xs text-slate-500">{prospect.phone || 'No phone number'}</p>
               )}

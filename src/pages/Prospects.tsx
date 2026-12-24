@@ -1,4 +1,5 @@
 import { loadPages } from '@/lib/pages'
+import { hasEmailOnFile, researchedBusinessEmail } from '@/lib/publicEmailResearch'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { useNavigate } from 'react-router-dom'
 import { useCallback, useEffect, useRef, useState, type ChangeEvent, type FormEvent } from 'react'
@@ -101,7 +102,7 @@ export function ProspectsPage() {
   const fileInput = useRef<HTMLInputElement>(null)
   const [search, setSearch] = useState('')
   const [websiteFilter, setWebsiteFilter] = useState<
-    'all' | 'with-website' | 'without-website' | 'unanalyzed' | 'failed-analysis' | 'missing-email'
+    'all' | 'with-website' | 'without-website' | 'unanalyzed' | 'failed-analysis' | 'missing-email' | 'with-email' | 'without-email'
   >('all')
   const [selectedProspectIds, setSelectedProspectIds] = useState<Set<string>>(() => new Set())
   const [showTextImport, setShowTextImport] = useState(false)
@@ -300,7 +301,9 @@ export function ProspectsPage() {
       latestFailedWebsiteKeys.has(websiteKeyFor(prospect)),
     ),
   )
-  const missingEmailProspects = prospectRecords.filter((prospect) => !prospect.email?.trim())
+  const missingEmailProspects = prospectRecords.filter((prospect) => !researchedBusinessEmail(prospect.notes))
+  const emailOnFileProspects = prospectRecords.filter(hasEmailOnFile)
+  const noEmailOnFileProspects = prospectRecords.filter(prospect => !hasEmailOnFile(prospect))
   const filteredProspects = prospectRecords.filter((prospect) => {
     const searchValue = search.trim().toLowerCase()
     const matchesWebsiteFilter =
@@ -311,19 +314,22 @@ export function ProspectsPage() {
         Boolean(!isLoadingAnalyses && !analysesError && unanalyzedProspects.some(({ id }) => id === prospect.id))) ||
       (websiteFilter === 'failed-analysis' &&
         Boolean(!isLoadingAnalyses && !analysesError && failedAnalysisProspects.some(({ id }) => id === prospect.id))) ||
-      (websiteFilter === 'missing-email' && !prospect.email?.trim())
+      (websiteFilter === 'missing-email' && !researchedBusinessEmail(prospect.notes)) ||
+      (websiteFilter === 'with-email' && hasEmailOnFile(prospect)) ||
+      (websiteFilter === 'without-email' && !hasEmailOnFile(prospect))
     const matchesSearch =
       !searchValue ||
       prospect.business_name.toLowerCase().includes(searchValue) ||
       prospect.contact_name.toLowerCase().includes(searchValue) ||
       (prospect.email ?? '').toLowerCase().includes(searchValue) ||
+      (researchedBusinessEmail(prospect.notes) ?? '').toLowerCase().includes(searchValue) ||
       (prospect.phone ?? '').toLowerCase().includes(searchValue)
     return matchesWebsiteFilter && matchesSearch
   })
   const contactScanTargets = prospectRecords.filter(
     (prospect) => Boolean(
       prospect.website?.trim() &&
-      (!prospect.email?.trim() || !prospect.phone?.trim() || !prospect.city?.trim() || !prospect.country?.trim()),
+      (!researchedBusinessEmail(prospect.notes) || !prospect.phone?.trim() || !prospect.city?.trim() || !prospect.country?.trim()),
     ),
   )
   const prospectsWithWebsites = prospectRecords.filter((prospect) => Boolean(prospect.website?.trim()))
@@ -403,7 +409,7 @@ export function ProspectsPage() {
         prospect_id: prospect.id,
         business_name: prospect.business_name,
         website: prospect.website,
-        contact_email: prospect.email,
+        contact_email: researchedBusinessEmail(prospect.notes),
         contact_phone: prospect.phone,
         detected_business_category: prospect.business_category || undefined,
         analysis_score: outcome?.analysis_score ?? null,
@@ -439,7 +445,7 @@ export function ProspectsPage() {
                 prospect_id: prospect.id,
                 business_name: prospect.business_name,
                 website: prospect.website,
-                contact_email: prospect.email,
+                contact_email: researchedBusinessEmail(prospect.notes),
                 contact_phone: prospect.phone,
                 analysis_score: null,
                 draft_created: false,
@@ -581,7 +587,7 @@ export function ProspectsPage() {
         prospect_id: prospect.id,
         business_name: prospect.business_name,
         website: prospect.website,
-        contact_email: prospect.email,
+        contact_email: researchedBusinessEmail(prospect.notes),
         contact_phone: prospect.phone,
         analysis_score: outcome?.analysis_score ?? null,
         analysis_completed: outcome?.analysis_completed,
@@ -641,7 +647,7 @@ export function ProspectsPage() {
           prospect_id: id,
           business_name: prospect.business_name,
           website: prospect.website,
-          contact_email: prospect.email,
+          contact_email: researchedBusinessEmail(prospect.notes),
           contact_phone: prospect.phone,
           analysis_score: outcome?.analysis_score ?? null,
           analysis_completed: outcome?.analysis_completed,
@@ -817,7 +823,7 @@ export function ProspectsPage() {
       prospect_id: prospect.id,
       business_name: prospect.business_name,
       website: prospect.website,
-      contact_email: prospect.email,
+      contact_email: researchedBusinessEmail(prospect.notes),
       contact_phone: prospect.phone,
       city: prospect.city,
       country: prospect.country,
@@ -850,7 +856,7 @@ export function ProspectsPage() {
             prospect_id: prospect.id,
             business_name: prospect.business_name,
             website: prospect.website,
-            contact_email: prospect.email,
+            contact_email: researchedBusinessEmail(prospect.notes),
             contact_phone: prospect.phone,
             analysis_score: null,
             draft_created: false,
@@ -864,7 +870,7 @@ export function ProspectsPage() {
       })
       await queryClient.invalidateQueries({ queryKey: ['/prospects'] })
       const foundEmails = results.filter((result) => result.contact_email).length
-      toast.success(`Checked ${results.length} websites; found email addresses for ${foundEmails}.`)
+      toast.success(`Checked ${results.length} websites; found published business email references for ${foundEmails}.`)
     } catch (error) {
       toast.error(error instanceof Error ? error.message : 'Could not complete the contact lookup.')
     } finally {
@@ -1091,7 +1097,7 @@ export function ProspectsPage() {
             disabled={isEnriching || isExtractingText || contactScanTargets.length === 0}
             ariaLabel="Look up missing prospect contact details"
           >
-            {isEnriching && contactScanMode ? 'Looking up…' : `Find missing contacts (${contactScanTargets.length})`}
+            {isEnriching && contactScanMode ? 'Looking up…' : `Find public contacts (${contactScanTargets.length})`}
           </Button>
         </div>
       </div>
@@ -1271,7 +1277,7 @@ export function ProspectsPage() {
                 <tr>
                   <th className="px-3 py-2 text-left">Business</th>
                   <th className="px-3 py-2 text-left">Category</th>
-                  <th className="px-3 py-2 text-left">Contact email</th>
+                  <th className="px-3 py-2 text-left">Public business email (research)</th>
                   <th className="px-3 py-2 text-left">Contact phone</th>
                   <th className="px-3 py-2 text-left">Location</th>
                   <th className="px-3 py-2 text-left">Score</th>
@@ -1340,7 +1346,7 @@ export function ProspectsPage() {
             <input
               type="search"
               value={search}
-              onChange={(event) => setSearch(event.target.value)}
+              onChange={(event) => { setSearch(event.target.value); setSelectedProspectIds(new Set()) }}
               placeholder="Search prospects..."
               className="w-full rounded-lg border border-slate-300 py-2 pl-9 pr-3 text-sm focus:border-arlotech focus:outline-none focus:ring-2 focus:ring-arlotech/20"
             />
@@ -1353,19 +1359,44 @@ export function ProspectsPage() {
             ['without-website', `No website (${prospectRecords.filter((prospect) => !prospect.website).length})`],
             ['unanalyzed', `Not analyzed (${isLoadingAnalyses ? '…' : unanalyzedProspects.length})`],
             ['failed-analysis', `Failed analysis (${isLoadingAnalyses ? '…' : failedAnalysisProspects.length})`],
-            ['missing-email', `Missing email (${missingEmailProspects.length})`],
+            ['with-email', `Email on file (${emailOnFileProspects.length})`],
+            ['without-email', `No email on file (${noEmailOnFileProspects.length})`],
+            ['missing-email', `Missing public email (${missingEmailProspects.length})`],
           ] as const).map(([filter, label]) => (
             <Button
               key={filter}
               variant={websiteFilter === filter ? 'primary' : 'secondary'}
               size="sm"
               className="min-h-11"
-              onClick={() => setWebsiteFilter(filter)}
+              onClick={() => { setWebsiteFilter(filter); setSelectedProspectIds(new Set()) }}
               ariaLabel={`Show prospects ${label}`}
             >
               {label}
             </Button>
           ))}
+        </div>
+        <p className="mb-3 text-xs text-slate-500">
+          Email on file includes a published research email or a valid-format entered address, not permission to send.
+        </p>
+        <div className="mb-3 flex flex-wrap gap-2">
+          <Button size="sm" variant="secondary" className="min-h-11"
+            disabled={!emailOnFileProspects.length}
+            onClick={() => {
+              setSearch('')
+              setWebsiteFilter('with-email')
+              setSelectedProspectIds(new Set(emailOnFileProspects.map(p => p.id)))
+            }}>
+            Select email contacts ({emailOnFileProspects.length})
+          </Button>
+          <Button size="sm" variant="secondary" className="min-h-11"
+            disabled={!noEmailOnFileProspects.length}
+            onClick={() => {
+              setSearch('')
+              setWebsiteFilter('without-email')
+              setSelectedProspectIds(new Set(noEmailOnFileProspects.map(p => p.id)))
+            }}>
+            Select without email ({noEmailOnFileProspects.length})
+          </Button>
         </div>
         {analysesError && (
           <p className="mb-3 rounded-lg border border-red-200 bg-red-50 p-3 text-sm text-red-700" role="alert">
@@ -1463,8 +1494,12 @@ export function ProspectsPage() {
                       : unanalyzedProspects.length === 0
                       ? 'All prospects with websites have a completed analysis.'
                       : 'No unanalyzed prospects match your search.'
-                  : websiteFilter === 'missing-email'
-                    ? 'No prospects without an email address match your search.'
+                  : websiteFilter === 'with-email'
+                    ? 'No prospects with an email on file match your search.'
+                    : websiteFilter === 'without-email'
+                    ? 'No prospects without an email on file match your search.'
+                    : websiteFilter === 'missing-email'
+                    ? 'No prospects without a public business email match your search.'
                     : websiteFilter === 'failed-analysis'
                       ? 'No failed website analyses match your search.'
                     : search

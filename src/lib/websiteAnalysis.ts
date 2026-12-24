@@ -1,4 +1,4 @@
-import { firstUsableEmail } from '@/lib/recipientReview'
+import { appendResearchedBusinessEmail, validPublicBusinessEmail, type PublicBusinessEmail } from '@/lib/publicEmailResearch'
 import { changedAuditDestination } from '@/lib/workspaceStatus'
 import { supabase, getCurrentUserId } from '@/lib/supabase'
 import { lighthouseRecommendation } from '@/lib/lighthouseRecommendations'
@@ -55,7 +55,7 @@ export interface ExtractedContent {
     invalidJson: number
   }
   h1Count: number
-  contacts?: { emails: string[]; phones: string[] }
+  contacts?: { emails: string[]; phones: string[]; publicBusinessEmail?: PublicBusinessEmail }
   location?: { city: string; country: string } | null
 }
 
@@ -113,31 +113,27 @@ export async function refreshProspectContactsFromWebsite(
   contacts?: ExtractedContent['contacts'],
   location?: ExtractedContent['location'],
 ) {
-  const updates: { email?: string; phone?: string; city?: string; country?: string } = {}
-  const extractedEmail = firstUsableEmail(contacts?.emails)
+  const updates: { notes?: string; phone?: string; city?: string; country?: string } = {}
   const extractedPhone = contacts?.phones.find((value) => value.replace(/\D/g, '').length >= 7)
-  if (extractedPhone) updates.phone = extractedPhone.trim()
   const extractedCity = location?.city.trim()
   const extractedCountry = location?.country.trim()
-  let currentCity: string | null = null
-  let currentCountry: string | null = null
-  let currentEmail: string | null = null
-  if (extractedEmail || extractedCity || extractedCountry) {
-    const { data: prospect, error: prospectError } = await supabase
-      .from('prospects')
-      .select('email, city, country')
-      .eq('id', prospectId)
-      .eq('user_id', userId)
-      .maybeSingle()
-    if (prospectError) throw prospectError
-    if (!prospect) throw new Error('The prospect could not be found while updating its website details.')
-    currentEmail = prospect.email
-    if (!currentEmail?.trim() && extractedEmail) updates.email = extractedEmail
-    currentCity = prospect.city
-    currentCountry = prospect.country
-    if (!prospect.city?.trim() && extractedCity) updates.city = extractedCity
-    if (!prospect.country?.trim() && extractedCountry) updates.country = extractedCountry
+  const { data: prospect, error: prospectError } = await supabase
+    .from('prospects')
+    .select('website, notes, phone, city, country')
+    .eq('id', prospectId)
+    .eq('user_id', userId)
+    .maybeSingle()
+  if (prospectError) throw prospectError
+  if (!prospect) throw new Error('The prospect could not be found while updating its website details.')
+  // Never fill the outbound recipient field from discovered website details.
+  if (validPublicBusinessEmail(contacts?.publicBusinessEmail, prospect.website)) {
+    const notes = appendResearchedBusinessEmail(prospect.notes, contacts.publicBusinessEmail)
+    if (notes !== prospect.notes && notes !== null) updates.notes = notes
   }
+  // Preserve a verified/corrected phone rather than replacing it with a scan.
+  if (!prospect.phone?.trim() && extractedPhone) updates.phone = extractedPhone.trim()
+  if (!prospect.city?.trim() && extractedCity) updates.city = extractedCity
+  if (!prospect.country?.trim() && extractedCountry) updates.country = extractedCountry
   if (Object.keys(updates).length === 0) return
 
   let updateQuery = supabase
@@ -145,27 +141,17 @@ export async function refreshProspectContactsFromWebsite(
     .update(updates)
     .eq('id', prospectId)
     .eq('user_id', userId)
-  // Do not overwrite a correction made while the site was being checked.
-  if (updates.email) {
-    updateQuery = currentEmail === null
-      ? updateQuery.is('email', null)
-      : updateQuery.eq('email', currentEmail)
-  }
-  if (updates.city) {
-    updateQuery = currentCity === null
-      ? updateQuery.is('city', null)
-      : updateQuery.eq('city', currentCity)
-  }
-  if (updates.country) {
-    updateQuery = currentCountry === null
-      ? updateQuery.is('country', null)
-      : updateQuery.eq('country', currentCountry)
+  // Match the original values, so a simultaneous owner edit is never lost.
+  for (const field of ['notes', 'phone', 'city', 'country'] as const) {
+    if (updates[field] !== undefined) {
+      updateQuery = prospect[field] === null
+        ? updateQuery.is(field, null)
+        : updateQuery.eq(field, prospect[field])
+    }
   }
   const { data, error } = await updateQuery.select('id').maybeSingle()
   if (error) throw error
-  if (!data && !(extractedEmail || extractedCity || extractedCountry)) {
-    throw new Error('The prospect could not be found while updating website contacts.')
-  }
+  if (!data) throw new Error('The prospect changed while the contact lookup ran. Please retry.')
 }
 
 export async function refreshProspectCategoryFromWebsite(

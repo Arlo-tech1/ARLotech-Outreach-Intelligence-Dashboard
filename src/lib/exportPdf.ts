@@ -1,4 +1,4 @@
-import jsPDF from 'jspdf'
+import { jsPDF } from 'jspdf'
 import {
   calculateUnifiedWebsiteScore,
   calculateTechnicalHealthScore,
@@ -709,6 +709,7 @@ function buildConsultantWebsiteAnalysisPdf(
   const score = unifiedScore
       ? unifiedScore.score
       : calculateTechnicalHealthScore(scoreInputs) ?? legacyScore
+  const operatorReport = rec.analysis_details?.worker_report === true
   const findings: PdfFinding[] = Array.isArray(rec.findings) ? rec.findings : []
   const measuredCandidates = normalizePdfFindings(findings)
     .map((finding) => ({ ...finding, assessment_rating: rateLighthouseFinding(finding) }))
@@ -724,7 +725,7 @@ function buildConsultantWebsiteAnalysisPdf(
       const priorityRank = priority === 'critical' ? 4 : priority === 'high' ? 3 : priority === 'medium' ? 2 : priority === 'low' ? 1 : 0
       const ratingRank = finding.assessment_rating === 'Poor' ? 3 : finding.assessment_rating === 'Needs Improvement' ? 2 : 1
       return {
-        title: auditFindingBusinessTitle(finding),
+        title: operatorReport && finding.sourceLabel === 'Page inspection' ? auditPdfText(finding.title || 'Observed homepage issue') : operatorReport && finding.audit_id === 'speed-index' ? 'The mobile page may be slow to display' : auditFindingBusinessTitle(finding),
         impact: auditFindingBusinessImpact(finding),
         support: relevantArlotechSupport(finding),
         rank: priorityRank * 4 + ratingRank,
@@ -792,6 +793,9 @@ function buildConsultantWebsiteAnalysisPdf(
       { size: 8.5, color: NAVY },
     )
   }
+  if (operatorReport && typeof rec.website_url === 'string' && rec.website_url.trim()) {
+    report.addParagraph(`Website reviewed: ${auditPdfText(rec.website_url, 180)}`, { size: 8.5, color: NAVY })
+  }
   report.addWebsiteHealthCard(score, scoreSummary, experienceSummary)
   if (unifiedScore?.interpretation) {
     report.addParagraph(
@@ -821,6 +825,16 @@ function buildConsultantWebsiteAnalysisPdf(
   const screenshotReview = analysisDetails.screenshot_review
   if (coverage && typeof coverage === 'object') {
     report.addSection('Review coverage and limitations')
+    if (operatorReport) {
+      const viewports = analysisDetails.worker_run?.viewport_scores || {}
+      const labels = [['performance','Performance'],['seo','SEO'],['accessibility','Accessibility'],['best-practices','Best practices']]
+      for (const device of ['mobile','desktop']) {
+        const values = viewports[device]
+        if (!values) continue
+        const line = labels.filter(([key]) => typeof values[key] === 'number').map(([key,label]) => label + ' ' + values[key] + '/100').join(' | ')
+        if (line) report.addParagraph((device === 'mobile' ? 'Mobile lab: ' : 'Desktop lab: ') + line, { size: 8, bold: true })
+      }
+    }
     const coverageParts = [
       typeof coverage.discovered_page_count === 'number'
         ? `${coverage.discovered_page_count} page${coverage.discovered_page_count === 1 ? '' : 's'} reviewed`
@@ -834,7 +848,7 @@ function buildConsultantWebsiteAnalysisPdf(
       'This describes the available audit scope; it does not mean every page or interactive feature on the website was reviewed.',
       { size: 7.5, color: MUTED },
     )
-    if (typeof coverage.saved_screenshot_count === 'number') {
+    if (typeof coverage.saved_screenshot_count === 'number' && (!operatorReport || coverage.saved_screenshot_count > 0)) {
       report.addParagraph(
         `${coverage.saved_screenshot_count} screenshot${coverage.saved_screenshot_count === 1 ? '' : 's'} saved for interface review.`,
       )
@@ -920,10 +934,11 @@ function buildConsultantWebsiteAnalysisPdf(
   } else {
     report.addParagraph(visualAudit?.status === 'failed'
       ? `User interface design assessment could not be completed: ${visualAudit.error || 'No error details were recorded.'}`
-      : 'User interface design assessment was not available for this audit. No design score or findings have been inferred.')
+      : (operatorReport && rec.analysis_details?.manual_review?.desktop_observation ? 'No numerical interface design score was measured. The reviewed desktop observations, where selected, appear below.' : 'User interface design assessment was not available for this audit. No design score or findings have been inferred.'))
   }
   report.addScreenshotGallery(screenshots)
 
+  if (operatorReport && topFindings.length) report.ensureSpace(65)
   report.addSection(`What we found (${topFindings.length})`)
   if (topFindings.length === 0) {
     report.addParagraph(
@@ -932,7 +947,7 @@ function buildConsultantWebsiteAnalysisPdf(
     )
   } else {
     topFindings.forEach((finding, index) => {
-      const rawEvidence = String(finding.finding.evidence || '')
+      const rawEvidence = String(finding.finding.evidence || '').replace(operatorReport ? /\bI Accept\b/g : /(?!)/g, 'an Accept button')
       const evidence = rawEvidence
         ? auditPdfText(/^Lighthouse reported score/i.test(rawEvidence)
           ? 'The website check flagged this item for review; a specific visitor-facing effect was not confirmed.'
@@ -941,7 +956,7 @@ function buildConsultantWebsiteAnalysisPdf(
       const sourceRecommendation = String(finding.finding.recommended_fix || '')
       const hasKnownRecommendation = /largest-contentful-paint|\blcp\b|first-contentful-paint|\bfcp\b|total-blocking-time|\btbt\b|cumulative-layout-shift|\bcls\b|render.blocking|unused.javascript|unused.css|server-response-time|document-request-latency|time-to-first-byte|document-title|html-title|meta-description|content-meta|canonical|crawlable|robots\.txt|color-contrast|image-alt|content-alt|font-display|content-h1|\bh1\b|heading-order|doctype|image-aspect-ratio|(?:^|[-_])list(?:[-_]|$)|list.*(?:element|markup|structure)/i
         .test(`${finding.finding.audit_id || ''} ${finding.finding.id || ''} ${finding.finding.title || ''}`)
-      const recommendation = auditPdfText(
+      const recommendation = operatorReport && finding.finding.audit_id === 'speed-index' ? 'Review the mobile page’s loading sequence, image delivery and resources before the first view. Retest after any changes.' : auditPdfText(
         /<[^>]+>/.test(String(finding.finding.title || ''))
           ? 'Review the affected list structure in the rendered page and use semantic list elements where appropriate.'
           : hasKnownRecommendation
@@ -978,7 +993,7 @@ function buildConsultantWebsiteAnalysisPdf(
     })
   }
   const relevantSupport = [...new Set(topFindings.map((finding) => finding.support).filter(Boolean))]
-  if (relevantSupport.length) {
+  if (relevantSupport.length && !operatorReport) {
     report.addSection('Relevant Arlotech support')
     report.addParagraph(
       `Based on the findings above, Arlotech can discuss focused options for ${relevantSupport.join('; ')}. Any proposed work should be confirmed against your goals and priorities.`,
@@ -990,6 +1005,11 @@ function buildConsultantWebsiteAnalysisPdf(
     : 'The available review did not confirm a customer issue that needs fixing. Keeping the website clear and dependable can still help protect your reputation and make it easy for customers to get in touch.'
   const contactInvitation =
     'Reply to the email that included this report if you would like to discuss a practical next step.'
+  if (operatorReport) {
+    report.addSection('A practical next step')
+    report.addParagraph('Arlotech Digital Solutions can discuss focused improvements that preserve the strengths above. Reply to discuss the options. | arlotech.com.ng', { size: 9, color: NAVY })
+    return { report, filename: 'website-review.pdf' }
+  }
   report.addWebsiteContactCard(businessImpactParagraph, contactInvitation, [
     'Email: info@arlotech.com.ng',
     'Website: arlotech.com.ng',

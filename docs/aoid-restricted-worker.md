@@ -17,3 +17,18 @@ Prepare an audit with `select * from public.aoid_worker_prepare(<owner_uuid>, <o
 Existing public `send-outreach` endpoint remains authenticated via user JWT. Its handler is shared only by server code and the worker. The new edge endpoint uses the single-use job token, not a browser session. Deploy only the new worker and (when desired) the unchanged public wrapper. Deploying requires the existing configured PageSpeed and Resend secrets, not exposing them to the operator.
 
 Safe test: enable audit only, queue a test on an existing verified public site, verify saved scores or honest unavailable status. Try the send enqueue for a DNC/unconsented pilot and verify rejection before any network send. Do not send a live test email. Verify unauthorized HTTP POST returns 401 and there are no public grants. A working audit is not evidence of live email delivery.
+
+## Reviewed audit PDFs on first contact (worker v2)
+
+The operator can generate a compact Arlotech report from the current owned completed audit, without contacting the business:
+
+```sh
+npm ci
+node scripts/render-worker-reports.mjs /private/path/reviewed-audit-snapshots.json /private/path/reports
+```
+
+The input is an array of `{ prospect, analysis, selected_finding_ids }`; each snapshot includes the owned IDs, exact website, audit version timestamp, completed status, measured categories and selected evidence-backed findings. Select two or at most four relevant, reviewed findings. The offline generator uses the existing Arlotech layout, the local brand asset, saved scores and explicitly selected evidence; it performs no network requests. Inspect every rendered page and its factual claims. Do not store the input or the PDFs in Git. No-site prospects must not receive an audit PDF.
+
+Store the reviewed PDF in the private `aoid_worker_reports` table using the exact owned draft, prospect, current completed audit, exact `audit_updated_at`, business name, website, valid filename, base64 content and SHA-256 hex of that base64 string (not decoded bytes). Store SHA-256 hex of the reviewed draft subject + ASCII unit separator (character 31) + body as `reviewed_draft_digest`, and set `reviewed_at` only after the human/operator has reviewed the actual rendered PDF and entire draft. Keep unconsented research drafts in `draft` status, recipient blank and do-not-contact enabled. Never claim a report is included unless the exact reviewed file is actually bound. The PDF must be below 700,000 base64 characters (~525 KB raw), use PDF magic and a valid EOF, and contain no active actions.
+
+The private prepare function verifies ownership, active explicit opt-in, current audit revision, exact body/subject binding, and file hash, then includes the report ID, filename, hash, audit ID, UTC microsecond audit revision, business and website in the job digest. The worker verifies all of these again immediately before the shared single-send handler, refuses missing/changed/oversized/unmatched files and unconsented recipients, and uses the existing non-minimal report format **only** with a bound report. Plain text remains supported when there is no attachment claim. The stored report is not a public URL and is not regenerated at dispatch time. To revise a report, re-render and re-review the whole package; never retry an ambiguous or already reserved send. Existing endpoint and UI authentication are unchanged. A synthetic rolled-back SQL check and mocked transport exercise this path; no test mail to an actual prospect is allowed.

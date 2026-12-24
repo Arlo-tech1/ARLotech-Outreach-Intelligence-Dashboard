@@ -1,7 +1,9 @@
 import { createClient } from 'https://esm.sh/@supabase/supabase-js@2'
 import { assertSafeExternalUrl, isPublicIpAddress } from '../extract-content/safety.ts'
 import { handleOutreach } from '../send-outreach/handler.ts'
-import { CATEGORY_KEYS, normalizedHost, sameWebsite, extractMetrics, unifiedTechnical, draftDigestInput, eligibleConsent, materiallyValidDraft } from './policy.ts'
+import { CATEGORY_KEYS, normalizedHost, sameWebsite, extractMetrics, unifiedTechnical, eligibleConsent, materiallyValidDraft } from './policy.ts'
+
+import { validateReviewedPackage, buildWorkerPayload } from './report.ts'
 
 type Job = {id:string;user_id:string;prospect_id:string;kind:'audit'|'send';draft_id:string|null;consent_id:string|null;recipient_email:string|null;expected_website:string|null;reviewed_digest:string|null}
 const uuid=/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i
@@ -9,7 +11,6 @@ const json=(x:unknown,status=200)=>new Response(JSON.stringify(x),{status,header
 const key = Deno.env.get('SUPABASE_SERVICE_ROLE_KEY')
 const base = Deno.env.get('SUPABASE_URL')
 const db = base && key ? createClient(base,key,{auth:{autoRefreshToken:false,persistSession:false}}) : null
-async function sha(s:string) {const b=await crypto.subtle.digest('SHA-256',new TextEncoder().encode(s));return Array.from(new Uint8Array(b),v=>v.toString(16).padStart(2,'0')).join('')}
 async function cfg(j:Job) {
  const {data,error}=await db!.from('aoid_worker_control').select('enabled,sending_enabled,daily_send_limit').eq('user_id',j.user_id).maybeSingle()
  if(error || !data?.enabled || (j.kind==='send'&&!data.sending_enabled)) throw new Error('Worker disabled.')
@@ -84,17 +85,26 @@ async function runAudit(j:Job) {
 async function readSend(j:Job) {
  await cfg(j)
  const p=await lead(j)
- const [c,d,prior]=await Promise.all([
+ const [c,d,prior,report]=await Promise.all([
   db!.from('aoid_worker_consents').select('*').eq('id',j.consent_id!).eq('user_id',j.user_id).eq('prospect_id',j.prospect_id).maybeSingle(),
   db!.from('email_drafts').select('*').eq('id',j.draft_id!).eq('user_id',j.user_id).eq('prospect_id',j.prospect_id).maybeSingle(),
-  db!.from('email_messages').select('id').eq('user_id',j.user_id).eq('direction','outbound').ilike('recipient_email',j.recipient_email!.replace(/[\\%_]/g,'\\$&')).limit(1)])
- if(c.error||d.error||prior.error||prior.data?.length||!eligibleConsent(c.data,j,p)||!materiallyValidDraft(d.data,j)||p.website!==j.expected_website||await sha(draftDigestInput(d.data!.subject,d.data!.body))!==j.reviewed_digest)throw new Error('Consent, prior contact, recipient, website or reviewed draft could not be verified.')
- return {p,d:d.data!}
+  db!.from('email_messages').select('id').eq('user_id',j.user_id).eq('direction','outbound').ilike('recipient_email',j.recipient_email!.replace(/[\\%_]/g,'\\$&')).limit(1),
+  db!.from('aoid_worker_reports').select('*').eq('draft_id',j.draft_id!).eq('user_id',j.user_id).eq('prospect_id',j.prospect_id).maybeSingle()])
+ if(c.error||d.error||prior.error||report.error||prior.data?.length||!eligibleConsent(c.data,j,p)||!materiallyValidDraft(d.data,j)||p.website!==j.expected_website)throw new Error('Consent, prior contact, recipient, website or reviewed draft could not be verified.')
+ let currentAudit=null
+ if(report.data) {
+  // Let Postgres compare exact timestamptz, including microseconds -- JS Date loses precision.
+  const audit=await db!.from('website_analyses').select('id,user_id,prospect_id,website_url,analysis_status').eq('id',report.data.audit_id).eq('user_id',j.user_id).eq('prospect_id',j.prospect_id).eq('updated_at',report.data.audit_updated_at).maybeSingle()
+  if(audit.error)throw new Error('Could not verify the current attachment audit.')
+  currentAudit=audit.data
+ }
+ const attachment=await validateReviewedPackage({job:j,draft:d.data!,lead:p,report:report.data,currentAudit})
+ return {p,d:d.data!,attachment}
 }
 async function runSend(j:Job) {
  let prepared:Awaited<ReturnType<typeof readSend>>
  try {prepared=await readSend(j)}catch{await updateJob(j,'blocked',{reason:'Verified active opt-in and unchanged reviewed draft are required; no message sent.'});return}
- const body={batchId:j.id,complianceConfirmed:true,minimalFormat:true,emails:[{prospect_id:j.prospect_id,campaign_id:prepared.d.campaign_id,expected_recipient:j.recipient_email,subject:prepared.d.subject,body:prepared.d.body}]}
+ const body=buildWorkerPayload(j,prepared.d,prepared.attachment)
  // Dispatch only the immutable, reviewed draft linked to a verified owner and live consent.
  // Never retry after an ambiguous provider response: unique mailbox reservation remains.
  let response:Response
