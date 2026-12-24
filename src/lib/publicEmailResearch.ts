@@ -23,3 +23,8 @@ export function appendResearchedBusinessEmail(notes: string | null, value: Publi
   if (researchedBusinessEmail(notes)) return notes
   return [notes, 'Public email research (not marketing permission):', 'Verified public contact source: ' + value.sourceUrl, prefix + mailbox(value.address)].filter(Boolean).join('\n\n')
 }
+
+// Contact availability is a research filter, not an opt-in or delivery check.
+export function hasEmailOnFile(prospect: { email?: string | null; notes?: string | null }) {
+  return Boolean(researchedBusinessEmail(prospect.notes) || (prospect.email && !recipientIssue(prospect.email)))
+}
