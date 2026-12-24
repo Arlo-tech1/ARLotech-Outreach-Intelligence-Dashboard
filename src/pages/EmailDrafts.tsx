@@ -104,7 +104,7 @@ function readSignature(): OutreachSignature {
 
 type OutreachProspect = Pick<
   Prospect,
-  'id' | 'business_name' | 'business_name_verified' | 'contact_name' | 'email' | 'website' | 'business_category' | 'do_not_contact' | 'status'
+  'id' | 'business_name' | 'business_name_verified' | 'contact_name' | 'email' | 'website' | 'business_category' | 'status'
   | 'city'
 >
 
@@ -339,15 +339,15 @@ export function EmailDraftsPage() {
     queryKey: ['/prospects', 'draft-options'],
     queryFn: async () => {
       const userId = await getCurrentUserId()
-      return loadPages<Pick<Prospect, 'id' | 'business_name' | 'email' | 'do_not_contact'>>((start, end) => supabase
+      return loadPages<Pick<Prospect, 'id' | 'business_name' | 'email'>>((start, end) => supabase
         .from('prospects')
-        .select('id, business_name, email, do_not_contact')
+        .select('id, business_name, email')
         .eq('user_id', userId)
         .order('business_name')
         .order('id').range(start, end))
     },
   })
-  const prospectOptions = (prospects as Pick<Prospect, 'id' | 'business_name' | 'email' | 'do_not_contact'>[])
+  const prospectOptions = (prospects as Pick<Prospect, 'id' | 'business_name' | 'email'>[])
     .filter((prospect) => !!prospect.email?.trim())
 
   const { data: emailProfile } = useQuery({
@@ -374,7 +374,7 @@ export function EmailDraftsPage() {
       const userId = await getCurrentUserId()
       return loadPages<OutreachProspect>((start, end) => supabase
         .from('prospects')
-        .select('id, business_name, business_name_verified, contact_name, email, website, business_category, do_not_contact, city, status')
+        .select('id, business_name, business_name_verified, contact_name, email, website, business_category, city, status')
         .eq('user_id', userId)
         .order('business_name')
         .order('id').range(start, end))
@@ -470,9 +470,6 @@ export function EmailDraftsPage() {
   const suppressedEmails = new Set(
     suppressedEmailRows.map((row: { normalized_email: string }) => row.normalized_email.toLowerCase()),
   )
-  const blockedAddresses = new Set(outreachProspectRows
-    .filter(p => (p.do_not_contact || p.status === 'Do Not Contact') && p.email)
-    .map(p => p.email!.trim().toLowerCase()))
   const alreadyEmailedProspects = new Set(
     previouslySentProspectRows.flatMap((row: { prospect_id: string | null }) =>
       row.prospect_id ? [row.prospect_id] : [],
@@ -491,14 +488,13 @@ export function EmailDraftsPage() {
     repliedEmails.has(prospect.email?.trim().toLowerCase() || '')
   const replyReason = 'This prospect has replied. Continue the conversation in Replies.'
   const manualIssue = recipientIssue(manualRecipient)
-  const manualRecipientDoNotContact = blockedAddresses.has(manualRecipient.trim().toLowerCase())
   const selectedManualProspect = prospectOptions.find((prospect) => prospect.id === prospectId)
   const draftQuality = assessEmailQuality({
     subject,
     body,
     businessName: selectedManualProspect?.business_name,
     recipient: selectedManualProspect?.email || manualRecipient,
-    doNotContact: selectedManualProspect?.do_not_contact || manualRecipientDoNotContact,
+    suppressed: suppressedEmails.has((selectedManualProspect?.email || manualRecipient).trim().toLowerCase()),
     duplicateRecently: Boolean((selectedManualProspect?.email || manualRecipient) && sentRecipientRows.some(row => row.recipient_email?.toLowerCase() === (selectedManualProspect?.email || manualRecipient).toLowerCase())),
   })
 
@@ -506,7 +502,6 @@ export function EmailDraftsPage() {
     if (!prospect.website?.trim()) return 'No website link'
     if (!prospect.email?.trim()) return 'No email address'
     if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(prospect.email.trim())) return 'Invalid email address'
-    if (prospect.do_not_contact || prospect.status === 'Do Not Contact' || blockedAddresses.has(prospect.email?.trim().toLowerCase() || '')) return 'Do not contact'
     if (suppressedEmails.has(prospect.email.trim().toLowerCase())) return 'On suppression list'
     const issue = recipientIssue(prospect.email)
     if (issue) return issue
@@ -529,7 +524,6 @@ export function EmailDraftsPage() {
     return null
   }
   const draftRestriction = (prospect: OutreachProspect) => {
-    if (prospect.do_not_contact || prospect.status === 'Do Not Contact' || blockedAddresses.has(prospect.email?.trim().toLowerCase() || '')) return 'Do not contact'
     if (suppressedEmails.has(prospect.email?.trim().toLowerCase() || '')) return 'On suppression list'
     if (hasReply(prospect)) return replyReason
     return prospect.website?.trim() ? null : 'No website link'
@@ -548,10 +542,17 @@ export function EmailDraftsPage() {
     if (!draft.subject.trim() || draft.subject.length > 200 || !draft.body.trim() || draft.body.length > 12_000) {
       return 'Add a subject and message within the sending limits.'
     }
-    if (outreachProspectsLoading || outreachAnalysesLoading || suppressionLoading || sentHistoryLoading || inboundReplyLoading) {
+    const claimsWebsiteReport = REPORT_ATTACHMENT_CLAIM.test(draft.body)
+    if (
+      outreachProspectsLoading || suppressionLoading || sentHistoryLoading || inboundReplyLoading ||
+      (claimsWebsiteReport && outreachAnalysesLoading)
+    ) {
       return 'Loading recipient and sending eligibility.'
     }
-    if (outreachProspectsError || outreachAnalysesError || suppressionError || sentHistoryError || inboundReplyError) {
+    if (
+      outreachProspectsError || suppressionError || sentHistoryError || inboundReplyError ||
+      (claimsWebsiteReport && outreachAnalysesError)
+    ) {
       return 'Sending eligibility could not be verified.'
     }
     const prospect = outreachProspectRows.find((item) => item.id === draft.prospect_id)
@@ -559,22 +560,21 @@ export function EmailDraftsPage() {
     if (!prospect.email?.trim() || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(prospect.email.trim())) {
       return 'The linked prospect needs a valid email address.'
     }
-    if (prospect.do_not_contact || prospect.status === 'Do Not Contact' || blockedAddresses.has(prospect.email?.trim().toLowerCase() || '')) return 'This prospect is marked Do Not Contact.'
     if (suppressedEmails.has(prospect.email.trim().toLowerCase())) return 'This address is on the suppression list.'
     if (hasReply(prospect)) return replyReason
     const issue = recipientIssue(prospect.email)
     if (issue) return issue
-    if (prospect.website) {
-      const eligibilityReason = getOutreachBlockReason(prospect)
-      if (eligibilityReason) return eligibilityReason
+    if (claimsWebsiteReport && !prospect.website) {
+      return 'This email refers to an attached website review, but the prospect has no website to audit.'
+    }
+    if (prospect.website && claimsWebsiteReport) {
       const currentAnalysis = analysisByProspect.get(prospect.id)
-      if (draft.website_analysis_id && draft.website_analysis_id !== currentAnalysis?.id) {
+      if (!currentAnalysis || !hasMatchingWebsiteAnalysis(prospect, currentAnalysis)) {
+        return 'A current website review is required for the attached report claim.'
+      }
+      if (draft.website_analysis_id && draft.website_analysis_id !== currentAnalysis.id) {
         return 'The linked website audit is no longer current. Edit and save the draft against the latest audit.'
       }
-    } else if (
-      /your website review is attached|the attached pdf|pdf.{0,30}attached|we[’']ve attached|i[’']ve attached|we have attached|please see the attached/i.test(draft.body)
-    ) {
-      return 'This email refers to an attached website review, but the prospect has no website to audit.'
     }
     return null
   }
@@ -1165,7 +1165,6 @@ export function EmailDraftsPage() {
       if (!manualSubject.trim() || !manualBody.trim()) {
         throw new Error('Enter both a subject and an email message.')
       }
-      if (manualRecipientDoNotContact) throw new Error('This address is marked Do Not Contact.')
       if (suppressedEmails.has(emailAddress)) throw new Error('This address is on your suppression list.')
       const functionClient = supabase as typeof supabase & {
         functions: {
@@ -1234,9 +1233,10 @@ export function EmailDraftsPage() {
         const prospect = outreachProspectRows.find((item) => item.id === draft.prospect_id)
         if (!prospect) throw new Error('A selected prospect is no longer available.')
 
-        const minimalFormat = !hasPreviousSend(prospect) && !REPORT_ATTACHMENT_CLAIM.test(draft.body)
+        const claimsWebsiteReport = REPORT_ATTACHMENT_CLAIM.test(draft.body)
+        const minimalFormat = !hasPreviousSend(prospect) && !claimsWebsiteReport
         let attachment: { filename: string; content: string } | undefined
-        if (prospect.website && !minimalFormat) {
+        if (claimsWebsiteReport && prospect.website) {
           const analysis = analysisByProspect.get(prospect.id)
           if (!analysis || !hasMatchingWebsiteAnalysis(prospect, analysis)) {
             throw new Error(`${prospect.business_name}: a current website review is required before sending.`)
@@ -1306,6 +1306,7 @@ export function EmailDraftsPage() {
             batchId,
             emails: batch.map(({ payload }) => payload),
             complianceConfirmed: true,
+            savedDraftMode: true,
             minimalFormat,
             inlineLogo,
             senderName: effectiveSignature.senderName,
@@ -1668,9 +1669,6 @@ export function EmailDraftsPage() {
             This address is on your suppression list and cannot be contacted.
           </p>
         )}
-        {manualRecipient.trim() && manualRecipientDoNotContact && (
-          <p className="text-sm text-red-700">This address belongs to a prospect marked Do Not Contact.</p>
-        )}
         {manualRecipient.trim() && repliedEmails.has(manualRecipient.trim().toLowerCase()) && (
           <p className="text-sm text-amber-800" role="status">
             This recipient has replied. Continue the conversation in Replies.
@@ -1739,8 +1737,7 @@ export function EmailDraftsPage() {
               suppressionLoading || sentHistoryLoading || inboundReplyLoading ||
               !!inboundReplyError ||
               repliedEmails.has(manualRecipient.trim().toLowerCase()) ||
-              suppressedEmails.has(manualRecipient.trim().toLowerCase()) ||
-              manualRecipientDoNotContact
+              suppressedEmails.has(manualRecipient.trim().toLowerCase())
             }
             onClick={() => {
               const normalizedRecipient = manualRecipient.trim().toLowerCase()
@@ -1766,7 +1763,7 @@ export function EmailDraftsPage() {
           <h2 className="text-lg font-semibold text-slate-800">{localStorage.getItem('arlotech-login-mode') === 'blacksite' ? 'BATCH TRANSMISSION ASSEMBLY' : 'Outreach batch drafts'}</h2>
           <p className="mt-1 text-sm text-slate-500">
             Generate AI-assisted, evidence-based drafts, review or edit each one, and save it when ready. Generation never sends email. AI batches are limited to {MAX_AI_GENERATION_BATCH_SIZE} and 40 AI requests per rolling 24 hours; sending is processed in batches of {MAX_SEND_REQUEST_SIZE}, up to 50 per rolling 24 hours.
-            The AI uses the saved contact name, relevant business details, website URL, category, location, notes, saved page context, and—when available—verified observations from the matching website review. It receives the saved audit data, not the finished PDF file. Sending still requires an eligible recipient and a matching audit with actionable evidence.
+            The AI uses the saved contact name, relevant business details, website URL, category, location, notes, saved page context, and—when available—verified observations from the matching website review. It receives the saved audit data, not the finished PDF file. AI-generated website outreach requires an eligible recipient and a matching audit with actionable evidence; saved drafts can be sent without an audit unless they claim to include a website report.
           </p>
         </div>
 
@@ -2358,7 +2355,7 @@ export function EmailDraftsPage() {
               </span>
             </label>
             <p className="text-xs text-amber-800">
-              Small reviewed batches help reduce risk but cannot guarantee delivery to the inbox. Previously contacted recipients are labeled and require confirmation. Do Not Contact and suppressed recipients remain excluded.
+              Small reviewed batches help reduce risk but cannot guarantee delivery to the inbox. Previously contacted recipients are labeled and require confirmation. Unsubscribed, bounced, and complained recipients remain suppressed.
             </p>
             <div className="flex justify-end">
               <Button

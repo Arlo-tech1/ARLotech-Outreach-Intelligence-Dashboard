@@ -31,7 +31,6 @@ export const ProspectStatusSchema = z.enum([
   'Meeting Booked',
   'Won',
   'Lost',
-  'Do Not Contact',
 ])
 
 export const TaskPrioritySchema = z.enum(['Low', 'Medium', 'High', 'Critical'])

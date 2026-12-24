@@ -16,7 +16,6 @@ export interface ExtractedLead {
   notes?: string | null
   source?: string | null
   status?: string | null
-  do_not_contact?: boolean | null
 }
 
 function normalizeBusinessName(name: string) {

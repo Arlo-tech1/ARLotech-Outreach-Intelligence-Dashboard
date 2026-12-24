@@ -92,15 +92,10 @@ serve(async (request) => {
       auth: { autoRefreshToken: false, persistSession: false },
     })
     if (!oneClick && action === 'subscribe') {
-      const [blocked, excluded] = await Promise.all([
-        supabase.from('email_messages').select('id').eq('user_id', userId).eq('direction', 'outbound')
-          .eq('recipient_email', email).in('status', ['bounced', 'complained', 'suppressed']).limit(1),
-        supabase.from('prospects').select('id').eq('user_id', userId)
-          .or('do_not_contact.eq.true,status.eq."Do Not Contact"')
-          .ilike('email', email.replace(/[\\%_]/g, c => '\\' + c)).limit(1),
-      ])
-      if (blocked.error || excluded.error) throw new Error('Could not verify contact restrictions.')
-      if (blocked.data?.length || excluded.data?.length) {
+      const blocked = await supabase.from('email_messages').select('id').eq('user_id', userId).eq('direction', 'outbound')
+        .eq('recipient_email', email).in('status', ['bounced', 'complained', 'suppressed']).limit(1)
+      if (blocked.error) throw new Error('Could not verify contact restrictions.')
+      if (blocked.data?.length) {
         return page('Unable to resubscribe', 'This email address has a separate contact restriction. Please contact Arlotech for help.')
       }
       const { error: deleteError } = await supabase

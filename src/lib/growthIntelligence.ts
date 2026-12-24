@@ -4,7 +4,6 @@ export type ProspectSignals = {
   website?: string | null
   business_category?: string | null
   status: string
-  do_not_contact?: boolean | null
   created_at?: string | null
 }
 
@@ -16,12 +15,12 @@ export type AuditSignals = {
   best_practices_score?: number | null
 }
 
-const SUPPRESSED = new Set(['do not contact', 'not interested', 'won', 'lost', 'unsubscribed', 'opted out'])
+const SUPPRESSED = new Set(['not interested', 'won', 'lost', 'unsubscribed', 'opted out'])
 
 /** Opportunity priority, not a prediction that a prospect will buy. */
 export function scoreProspectOpportunity(prospect: ProspectSignals, audit?: AuditSignals) {
-  if (prospect.do_not_contact || SUPPRESSED.has(prospect.status.trim().toLowerCase())) {
-    return { score: 0, eligible: false, factors: ['Suppressed from outreach'], recommendation: 'Do not contact' }
+  if (SUPPRESSED.has(prospect.status.trim().toLowerCase())) {
+    return { score: 0, eligible: false, factors: ['Suppressed from outreach'], recommendation: 'No further outreach' }
   }
   let score = 25
   const factors: string[] = []
@@ -48,7 +47,7 @@ export function scoreProspectOpportunity(prospect: ProspectSignals, audit?: Audi
   return { score, eligible: true, factors, recommendation }
 }
 
-export type ConversationSignals = { status: string; do_not_contact?: boolean; latestInbound?: string | null; latestOutboundAt?: string | null; bounced?: boolean; complained?: boolean }
+export type ConversationSignals = { status: string; latestInbound?: string | null; latestOutboundAt?: string | null; bounced?: boolean; complained?: boolean }
 
 export type ReplyIntent = 'opt_out' | 'negative' | 'pricing' | 'meeting' | 'positive' | 'unclear'
 
@@ -66,7 +65,7 @@ export function classifyReplyIntent(message: string | null | undefined): ReplyIn
 
 export function recommendNextOutreachAction(signals: ConversationSignals) {
   const status = signals.status.toLowerCase()
-  if (signals.do_not_contact || ['do not contact', 'unsubscribed', 'opted out', 'not interested', 'won', 'lost'].includes(status)) return { action: 'Stop outreach', reason: 'Suppression or terminal CRM status', safeToDraft: false }
+  if (['unsubscribed', 'opted out', 'not interested', 'won', 'lost'].includes(status)) return { action: 'Stop outreach', reason: 'Suppression or terminal CRM status', safeToDraft: false }
   if (signals.complained || signals.bounced) return { action: 'Pause and investigate', reason: signals.complained ? 'Complaint recorded' : 'Bounce recorded; verify address and provider event', safeToDraft: false }
   if (status === 'meeting booked') return { action: 'Prepare for the meeting', reason: 'Do not send another automated sales follow-up', safeToDraft: false }
   if (signals.latestInbound) {
@@ -85,7 +84,7 @@ export function recommendNextOutreachAction(signals: ConversationSignals) {
   return { action: 'Review before another follow-up', reason: 'Older outreach; check prior attempts and relevance', safeToDraft: true }
 }
 
-export function assessEmailQuality(input: { subject: string; body: string; businessName?: string; recipient?: string; doNotContact?: boolean; duplicateRecently?: boolean }) {
+export function assessEmailQuality(input: { subject: string; body: string; businessName?: string; recipient?: string; suppressed?: boolean; duplicateRecently?: boolean }) {
   const subject = input.subject.trim(), body = input.body.trim(), lower = body.toLowerCase()
   const checks = [
     { label: 'Recipient available', pass: Boolean(input.recipient?.trim()), severity: 'error' as const },
@@ -96,7 +95,7 @@ export function assessEmailQuality(input: { subject: string; body: string; busin
     { label: 'No unsupported guarantee', pass: !/guarantee|will (double|triple)|guaranteed results/i.test(body), severity: 'error' as const },
     { label: 'No false attachment claim', pass: !/attached (is|are)|please see attached/i.test(body), severity: 'error' as const },
     { label: 'No recent duplicate', pass: !input.duplicateRecently, severity: 'error' as const },
-    { label: 'Recipient not suppressed', pass: !input.doNotContact, severity: 'error' as const },
+    { label: 'Recipient not suppressed', pass: !input.suppressed, severity: 'error' as const },
   ]
   const errors = checks.filter(c => !c.pass && c.severity === 'error').map(c => c.label)
   const warnings = checks.filter(c => !c.pass && c.severity === 'warning').map(c => c.label)

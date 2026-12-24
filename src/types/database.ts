@@ -678,7 +678,6 @@ export type Database = {
           contact_name: string
           country: string | null
           created_at: string | null
-          do_not_contact: boolean
           email: string | null
           id: string
           last_contacted_at: string | null
@@ -700,7 +699,6 @@ export type Database = {
           contact_name?: string
           country?: string | null
           created_at?: string | null
-          do_not_contact?: boolean
           email?: string | null
           id?: string
           last_contacted_at?: string | null
@@ -722,7 +720,6 @@ export type Database = {
           contact_name?: string
           country?: string | null
           created_at?: string | null
-          do_not_contact?: boolean
           email?: string | null
           id?: string
           last_contacted_at?: string | null

@@ -2,7 +2,7 @@ import { hasDuplicateMailboxes, mailbox, recipientIssue } from '../_shared/recip
 import { createClient } from 'https://esm.sh/@supabase/supabase-js@2'
 import { outreachEmailHtml, sentEmailBody } from '../_shared/outreachEmailTemplate.ts'
 import { createUnsubscribeToken, UNSUBSCRIBE_CONFIRMATION_URL } from '../_shared/unsubscribe.ts'
-import { formatSenderAddress, hasActionableWebsiteFinding, resolveReplyToAddress } from './eligibility.ts'
+import { formatSenderAddress, hasActionableWebsiteFinding, resolveReplyToAddress, shouldVerifyWebsiteAudit } from './eligibility.ts'
 import { getOutreachErrorMessage } from './errorMessage.ts'
 
 const corsHeaders = {
@@ -48,10 +48,6 @@ function jsonResponse(body: unknown, status = 200) {
 function websiteHost(website: string) {
   const normalized = /^https?:\/\//i.test(website) ? website : `https://${website}`
   return new URL(normalized).hostname.replace(/^www\./i, '').toLowerCase()
-}
-
-function escapeIlikePattern(value: string) {
-  return value.replace(/[\\%_]/g, (character) => `\\${character}`)
 }
 
 async function createIdempotencyKey(userId: string, batchId: string, identifier: string) {
@@ -109,7 +105,11 @@ export async function handleOutreach(req: Request, worker?: { userId: string; cl
     if (body?.minimalFormat !== undefined && typeof body.minimalFormat !== 'boolean') {
       return jsonResponse({ error: 'The email format setting is invalid.' }, 400)
     }
+    if (body?.savedDraftMode !== undefined && typeof body.savedDraftMode !== 'boolean') {
+      return jsonResponse({ error: 'The saved draft setting is invalid.' }, 400)
+    }
     const minimalFormat = body?.minimalFormat === true
+    const savedDraftMode = body?.savedDraftMode === true
     const senderName = typeof body?.senderName === 'string' ? body.senderName.trim() : ''
     if (
       body?.senderName != null &&
@@ -137,6 +137,9 @@ export async function handleOutreach(req: Request, worker?: { userId: string; cl
     }
     const manualMode = body?.manualEmail !== undefined
     if (worker && manualMode) return jsonResponse({ error: 'Worker cannot use manual recipients.' }, 403)
+    if (savedDraftMode && (worker || manualMode)) {
+      return jsonResponse({ error: 'Saved draft mode is only available for prospect drafts.' }, 400)
+    }
     const batchId = body?.batchId
     if (body?.complianceConfirmed !== true) {
       return jsonResponse({ error: 'Confirm that you reviewed the recipients and have a lawful basis to contact them.' }, 400)
@@ -243,7 +246,7 @@ export async function handleOutreach(req: Request, worker?: { userId: string; cl
     const { data: prospects, error: prospectError } = prospectIds.length
       ? await supabase
           .from('prospects')
-          .select('id, user_id, business_name, email, website, do_not_contact, status')
+          .select('id, user_id, business_name, email, website, status')
           .eq('user_id', userId)
           .in('id', prospectIds)
       : { data: [], error: null }
@@ -272,17 +275,12 @@ export async function handleOutreach(req: Request, worker?: { userId: string; cl
     if (suppressionError) throw suppressionError
     const suppressedEmails = new Set((suppressedRows ?? []).map((row) => row.normalized_email.toLowerCase()))
 
-    // A duplicate prospect must not override a restriction on the same mailbox.
-    const doNotContactEmails = new Set<string>()
-    await Promise.all(normalizedEmails.map(async recipient => {
-      const { data, error } = await supabase.from('prospects').select('id')
-        .eq('user_id', userId).or('do_not_contact.eq.true,status.eq."Do Not Contact"')
-        .ilike('email', escapeIlikePattern(recipient)).limit(1)
-      if (error) throw error
-      if (data?.length) doNotContactEmails.add(recipient)
-    }))
-
-    const websiteProspectIds = (prospects ?? []).filter((prospect) => !!prospect.website).map((prospect) => prospect.id)
+    const auditRequiredProspectIds = new Set(emails
+      .filter((email) => !savedDraftMode || !!email.attachment)
+      .flatMap((email) => email.prospect_id ? [email.prospect_id] : []))
+    const websiteProspectIds = (prospects ?? [])
+      .filter((prospect) => !!prospect.website && auditRequiredProspectIds.has(prospect.id))
+      .map((prospect) => prospect.id)
     const { data: analyses, error: analysisError } = websiteProspectIds.length
       ? await supabase
           .from('website_analyses')
@@ -345,10 +343,6 @@ export async function handleOutreach(req: Request, worker?: { userId: string; cl
         results.push({ ...result, error: 'Prospect not found or not owned by this account.' })
         continue
       }
-      if (prospect?.do_not_contact || prospect?.status === 'Do Not Contact') {
-        results.push({ ...result, error: 'This prospect is marked Do Not Contact.' })
-        continue
-      }
       if (!recipient || !EMAIL_PATTERN.test(recipient)) {
         results.push({ ...result, error: 'Prospect has no valid email address.' })
         continue
@@ -357,11 +351,6 @@ export async function handleOutreach(req: Request, worker?: { userId: string; cl
         results.push({ ...result, error: 'This email is on the suppression list.' })
         continue
       }
-      if (doNotContactEmails.has(recipient)) {
-        results.push({ ...result, error: 'This address belongs to a prospect marked Do Not Contact.' })
-        continue
-      }
-
       const issue = recipientIssue(recipient)
       if (issue) {
         results.push({ ...result, error: issue })
@@ -409,7 +398,7 @@ export async function handleOutreach(req: Request, worker?: { userId: string; cl
         results.push({ ...result, error: 'This prospect has replied. Continue the conversation from Replies; new outreach emails are blocked after an inbound response.' })
         continue
       }
-      if (prospect) {
+      if (prospect && shouldVerifyWebsiteAudit(savedDraftMode, !!email.attachment)) {
         const websiteAudits = analysesByProspect.get(prospect.id) ?? []
         const currentWebsiteAudit = prospect.website
           ? websiteAudits.find((audit) => {

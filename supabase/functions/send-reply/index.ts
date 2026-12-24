@@ -102,13 +102,10 @@ serve(async (req) => {
       return jsonResponse({ error: 'This received message does not have a valid sender address.' }, 422)
     }
 
-    const [suppression, excluded] = await Promise.all([
-      supabase.from('suppression_list').select('id').eq('user_id', userId).eq('normalized_email', recipient).limit(1),
-      supabase.from('prospects').select('id').eq('user_id', userId).or('do_not_contact.eq.true,status.eq."Do Not Contact"')
-        .ilike('email', recipient.replace(/[\\%_]/g, c => '\\' + c)).limit(1),
-    ])
-    if (suppression.error || excluded.error) return jsonResponse({ error: 'Unable to check contact preferences.' }, 503)
-    if (suppression.data?.length || excluded.data?.length) {
+    const { data: suppression, error: suppressionError } = await supabase.from('suppression_list')
+      .select('id').eq('user_id', userId).eq('normalized_email', recipient).limit(1)
+    if (suppressionError) return jsonResponse({ error: 'Unable to check contact preferences.' }, 503)
+    if (suppression?.length) {
       return jsonResponse({ error: 'Replies are blocked by this recipient’s contact preferences.' }, 422)
     }
 

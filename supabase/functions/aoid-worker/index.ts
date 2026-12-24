@@ -17,7 +17,7 @@ async function cfg(j:Job) {
  return data
 }
 async function lead(j:Job) {
- const {data,error}=await db!.from('prospects').select('id,user_id,business_name,website,email,do_not_contact,status').eq('id',j.prospect_id).eq('user_id',j.user_id).maybeSingle()
+ const {data,error}=await db!.from('prospects').select('id,user_id,business_name,website,email,status').eq('id',j.prospect_id).eq('user_id',j.user_id).maybeSingle()
  if(error || !data) throw new Error('Owned prospect not found.')
  return data
 }

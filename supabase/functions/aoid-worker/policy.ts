@@ -36,8 +36,7 @@ export function eligibleConsent(c: any, job: any, lead: any, now=Date.now()) {
     !c.revoked_at && c.scope==='arlotech_audit_marketing' &&
     Number.isFinite(Date.parse(c.opt_in_at)) && Date.parse(c.opt_in_at)<=now &&
     Number.isFinite(Date.parse(c.verified_at)) && Date.parse(c.verified_at)<=now &&
-    typeof c.source==='string' && c.source.trim().length>=8 && typeof c.evidence==='string' && c.evidence.trim().length>=20 &&
-    !lead.do_not_contact && lead.status!=='Do Not Contact'
+    typeof c.source==='string' && c.source.trim().length>=8 && typeof c.evidence==='string' && c.evidence.trim().length>=20
 }
 export function materiallyValidDraft(d:any,j:any) {
   return !!d && d.user_id===j.user_id && d.id===j.draft_id && d.prospect_id===j.prospect_id &&

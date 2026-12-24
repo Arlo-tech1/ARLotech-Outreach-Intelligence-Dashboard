@@ -62,12 +62,6 @@ function isValidWebsite(value: string | null) {
   }
 }
 
-function parseBoolean(value: string | undefined) {
-  if (!value) return false
-  const normalized = value.trim().toLowerCase()
-  return normalized === 'true' || normalized === '1' || normalized === 'yes'
-}
-
 export async function importLeadsInternal(
   rows: Record<string, any>[],
   queryClient: ReturnType<typeof useQueryClient>,
@@ -133,8 +127,8 @@ export async function importLeadsInternal(
       const linkedinUrl = row.linkedin_url?.trim() || null
       const notes = row.notes?.trim() || null
       const source = row.source?.trim() || 'manual'
-      const status = row.status?.trim() || 'New'
-      const doNotContact = parseBoolean(row.do_not_contact) || status.toLowerCase() === 'do not contact'
+      const importedStatus = row.status?.trim() || 'New'
+      const status = importedStatus.toLowerCase() === 'do not contact' ? 'New' : importedStatus
 
       if (!businessName) {
         summary.invalid += 1
@@ -211,7 +205,6 @@ export async function importLeadsInternal(
           .from('prospects')
           .update({
             website,
-            ...(doNotContact ? { do_not_contact: true } : {}),
             normalized_domain: websiteUrl.hostname.replace(/^www\./i, ''),
             ...(normalizedEmail && !existingWithoutWebsite.email ? { email: normalizedEmail } : {}),
             ...(phone && !existingWithoutWebsite.phone ? { phone } : {}),
@@ -268,28 +261,6 @@ export async function importLeadsInternal(
         seenNameWebsite.has(nameWebsiteKey)
 
       if (isDuplicate) {
-        if (doNotContact) {
-          // Respect an explicit opt-out even when the rest of the row is a duplicate.
-          const owner = emailOwnerId ?? existingByNameWebsite.get(nameWebsiteKey)
-          if (owner) {
-            const { data: updated, error } = await supabase.from('prospects')
-              .update({ do_not_contact: true }).eq('user_id', userId).eq('id', owner).select('id').single()
-            if (error || !updated) {
-              summary.failed += 1
-              importResults.push({ id: owner, business_name: businessName, status: 'failed',
-                reason: 'Could not apply Do Not Contact. Check this prospect before sending.' })
-              continue
-            }
-            summary.updated += 1
-            summary.success += 1
-            importResults.push({ id: owner, business_name: businessName, status: 'updated', reason: 'Applied Do Not Contact' })
-            continue
-          }
-          for (const pending of prospectsToInsert) {
-            if ((normalizedEmail && pending.email === normalizedEmail) ||
-              businessKey(pending.business_name, pending.website) === nameWebsiteKey) pending.do_not_contact = true
-          }
-        }
         summary.skipped_duplicate += 1
         importResults.push({
           id: `row-${index + 1}`,
@@ -320,7 +291,6 @@ export async function importLeadsInternal(
         notes,
         source,
         status,
-        do_not_contact: doNotContact,
         last_contacted_at: null,
         user_id: userId,
       }

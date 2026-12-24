@@ -64,7 +64,6 @@ export async function ensureWebsiteProspect(website: string, prospectId?: string
       notes: 'Automatically added from Website Intelligence. Confirm the business name and contact details before outreach.',
       source: 'website_analysis',
       status: 'New',
-      do_not_contact: false,
       last_contacted_at: null,
     })
     .select('id')

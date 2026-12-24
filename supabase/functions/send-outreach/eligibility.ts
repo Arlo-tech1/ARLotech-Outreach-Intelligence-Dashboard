@@ -79,3 +79,7 @@ export function hasActionableWebsiteFinding(analysis: WebsiteAnalysis | null | u
     !!finding.evidence?.trim(),
   )
 }
+
+export function shouldVerifyWebsiteAudit(savedDraftMode: boolean, hasAttachment: boolean) {
+  return !savedDraftMode || hasAttachment
+}

@@ -1539,7 +1539,6 @@ export function NewProspectPage() {
           notes: values.notes.trim() || null,
           source: 'manual',
           status: 'New',
-          do_not_contact: false,
           last_contacted_at: null,
           user_id: userId,
         })

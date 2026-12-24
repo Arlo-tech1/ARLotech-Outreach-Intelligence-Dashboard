@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { formatSenderAddress, hasActionableWebsiteFinding, resolveReplyToAddress } from './eligibility'
+import { formatSenderAddress, hasActionableWebsiteFinding, resolveReplyToAddress, shouldVerifyWebsiteAudit } from './eligibility'
 
 describe('website outreach eligibility', () => {
   it('uses the configured reply address and falls back to the sender mailbox', () => {
@@ -81,5 +81,11 @@ describe('website outreach eligibility', () => {
         }],
       },
     })).toBe(false)
+  })
+
+  it('skips audit eligibility for saved drafts unless they include a report attachment', () => {
+    expect(shouldVerifyWebsiteAudit(false, false)).toBe(true)
+    expect(shouldVerifyWebsiteAudit(true, false)).toBe(false)
+    expect(shouldVerifyWebsiteAudit(true, true)).toBe(true)
   })
 })

@@ -31,7 +31,6 @@ export interface Prospect {
   notes: string | null
   source: string | null
   status: string
-  do_not_contact: boolean
   last_contacted_at: string | null
   created_at: string
   updated_at: string

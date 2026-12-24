@@ -1,7 +1,7 @@
 import {describe,it,expect} from 'vitest'
 import {sameWebsite,extractMetrics,unifiedTechnical,eligibleConsent,materiallyValidDraft,draftDigestInput} from './policy'
 const job={user_id:'owner',prospect_id:'lead',consent_id:'consent',draft_id:'draft',recipient_email:'info@example.com'}
-const lead={email:'info@example.com',status:'New',do_not_contact:false}
+const lead={email:'info@example.com',status:'New'}
 const consent={id:'consent',user_id:'owner',prospect_id:'lead',recipient_email:'info@example.com',scope:'arlotech_audit_marketing',source:'Explicit opt-in form',evidence:'Submitted optional marketing consent explicitly.',opt_in_at:'2026-12-01',verified_at:'2026-12-02',revoked_at:null}
 const draft={id:'draft',user_id:'owner',prospect_id:'lead',status:'approved',approved_at:'2026-12-03',subject:'Website improvement',body:'Thanks for requesting an audit.'}
 describe('restricted AOID worker',()=>{
@@ -26,7 +26,7 @@ describe('restricted AOID worker',()=>{
     const now=Date.parse('2026-12-24')
     expect(eligibleConsent(consent,job,lead,now)).toBe(true)
     for(const c of [null,{...consent,revoked_at:'2026-12-23'},{...consent,user_id:'other'},{...consent,recipient_email:'not-the-same@example.com'},{...consent,opt_in_at:'2027-01-01'},{...consent,evidence:''}])expect(eligibleConsent(c,job,lead,now)).toBe(false)
-    expect(eligibleConsent(consent,job,{...lead,do_not_contact:true},now)).toBe(false)
+    expect(eligibleConsent(consent,job,{...lead,do_not_contact:true},now)).toBe(true)
     expect(eligibleConsent(consent,job,{...lead,email:'other@example.com'},now)).toBe(false)
   })
   it('requires a reviewed exact owned draft, and rejects access excuses and placeholders',()=>{
