@@ -1,4 +1,5 @@
 import { RecipientReview } from '@/components/dashboard/RecipientReview'
+import { DraftContactSummary } from '@/components/dashboard/DraftContactSummary'
 import { domainReminder, hasDuplicateMailboxes, mailbox, needsDomainReview, recipientIssue } from '@/lib/recipientReview'
 import { loadPages } from '@/lib/pages'
 import { useState, useRef, useEffect } from 'react'
@@ -105,7 +106,7 @@ function readSignature(): OutreachSignature {
 type OutreachProspect = Pick<
   Prospect,
   'id' | 'business_name' | 'business_name_verified' | 'contact_name' | 'email' | 'website' | 'business_category' | 'status'
-  | 'city'
+  | 'city' | 'notes'
 >
 
 interface OutreachSendResult {
@@ -374,7 +375,7 @@ export function EmailDraftsPage() {
       const userId = await getCurrentUserId()
       return loadPages<OutreachProspect>((start, end) => supabase
         .from('prospects')
-        .select('id, business_name, business_name_verified, contact_name, email, website, business_category, city, status')
+        .select('id, business_name, business_name_verified, contact_name, email, website, business_category, city, status, notes')
         .eq('user_id', userId)
         .order('business_name')
         .order('id').range(start, end))
@@ -557,8 +558,11 @@ export function EmailDraftsPage() {
     }
     const prospect = outreachProspectRows.find((item) => item.id === draft.prospect_id)
     if (!prospect) return 'The linked prospect is unavailable.'
-    if (!prospect.email?.trim() || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(prospect.email.trim())) {
-      return 'The linked prospect needs a valid email address.'
+    if (!prospect.email?.trim()) {
+      return 'Sending unavailable: no sending address assigned. Public research emails are not sending recipients.'
+    }
+    if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(prospect.email.trim())) {
+      return 'The assigned sending address is invalid.'
     }
     if (suppressedEmails.has(prospect.email.trim().toLowerCase())) return 'This address is on the suppression list.'
     if (hasReply(prospect)) return replyReason
@@ -2467,8 +2471,12 @@ export function EmailDraftsPage() {
                 setDraftAnalysisId('')
               }} className="w-full rounded-lg border border-slate-300 px-3 py-2 text-sm">
                 <option value="">No prospect</option>
+                {editingDraft?.prospect_id === prospectId && prospectId && !prospectOptions.some(prospect => prospect.id === prospectId) && (
+                  <option value={prospectId}>{prospectFor(prospectId)?.business_name || 'Linked prospect'} (research only)</option>
+                )}
                 {prospectOptions.map((prospect) => <option key={prospect.id} value={prospect.id}>{prospect.business_name}</option>)}
               </select>
+              {prospectFor(prospectId) && <DraftContactSummary prospect={prospectFor(prospectId)!} />}
             </div>
             <div className="space-y-1">
               <label htmlFor="draft-analysis" className="block text-sm font-medium text-slate-700">Website audit (optional)</label>
@@ -2601,19 +2609,19 @@ export function EmailDraftsPage() {
           return (
           <Card key={draft.id} className="p-4">
             <div className="flex flex-wrap items-start justify-between gap-3">
-              <div className="min-w-0 flex-1">
-                <p className="font-medium text-slate-800">{draft.subject}</p>
-                <p className="mt-1 whitespace-pre-wrap text-sm text-slate-500 line-clamp-3">{draft.body}</p>
-                <p className="mt-2 text-xs text-slate-400">
-                  {draft.status.replaceAll('_', ' ')} · Created {draft.created_at ? new Date(draft.created_at).toLocaleDateString() : 'date unavailable'}
-                  {draft.updated_at ? ` · Updated ${new Date(draft.updated_at).toLocaleDateString()}` : ''}
-                </p>
+              <div className="min-w-0 basis-full sm:flex-1">
+                <p className="break-words font-medium text-slate-800">{draft.subject}</p>
                 <p className="mt-1 break-words text-xs text-slate-500">
                   {draftProspect ? `Prospect: ${draftProspect.business_name}` : 'No prospect linked'}
                   {draftCampaign ? ` · Campaign: ${draftCampaign.name}` : ''}
                   {draft.website_analysis_id ? ` · Audit: ${draftAnalysis?.website_url || 'linked audit'}` : ''}
                 </p>
-                {draftProspect?.email && <p className="mt-1 break-all text-xs text-slate-600">{draftProspect.email}</p>}
+                {draftProspect && <DraftContactSummary prospect={draftProspect} />}
+                <p className="mt-2 whitespace-pre-wrap text-sm text-slate-500 line-clamp-3">{draft.body}</p>
+                <p className="mt-2 text-xs text-slate-400">
+                  {draft.status.replaceAll('_', ' ')} · Created {draft.created_at ? new Date(draft.created_at).toLocaleDateString() : 'date unavailable'}
+                  {draft.updated_at ? ` · Updated ${new Date(draft.updated_at).toLocaleDateString()}` : ''}
+                </p>
                 {draftProspect && needsDomainReview(draftProspect) && draft.status !== 'sent' && (
                   <p className="mt-1 text-xs text-amber-800">Email domain differs from the website. Confirm the address.</p>
                 )}
@@ -2631,7 +2639,7 @@ export function EmailDraftsPage() {
                   </p>
                 )}
               </div>
-              <div className="flex flex-wrap items-center justify-end gap-2">
+              <div className="flex w-full flex-wrap items-center justify-start gap-2 sm:w-auto sm:justify-end">
                 <label className="flex h-8 items-center gap-2 rounded-lg border border-slate-200 px-2 text-xs text-slate-600">
                   <input
                     type="checkbox"
