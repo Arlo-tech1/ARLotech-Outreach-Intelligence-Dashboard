@@ -204,11 +204,11 @@ export function ProspectDetails() {
   })
 
   const updateMutation = useMutation({
-    mutationFn: async () => {
+    mutationFn: async (updates: Partial<Prospect> = form) => {
       const userId = await getCurrentUserId()
       const { error } = await supabase
         .from('prospects')
-        .update(form)
+        .update(updates)
         .eq('id', id)
         .eq('user_id', userId)
       if (error) throw error
@@ -363,7 +363,24 @@ export function ProspectDetails() {
             <div className="rounded-md bg-slate-50 p-2">
               <p className="text-xs font-semibold text-slate-700">Public business email (research)</p>
               <p className="break-all text-sm text-slate-600">{researchedBusinessEmail(prospect.notes) || 'Not verified'}</p>
-              <p className="text-xs text-slate-500">Published contact information is not permission to send marketing email.</p>
+              {researchedBusinessEmail(prospect.notes) && researchedBusinessEmail(prospect.notes) !== prospect.email?.trim().toLowerCase() && (
+                <Button
+                  type="button"
+                  variant="secondary"
+                  size="sm"
+                  className="mt-2"
+                  disabled={updateMutation.isPending}
+                  onClick={() => {
+                    const address = researchedBusinessEmail(prospect.notes)
+                    if (!address) return
+                    if (prospect.email?.trim() && !window.confirm(`Replace the current sending address with ${address}?`)) return
+                    updateMutation.mutate({ email: address })
+                  }}
+                >
+                  {updateMutation.isPending ? 'Saving…' : 'Use this address for sending'}
+                </Button>
+              )}
+              <p className="mt-1 text-xs text-slate-500">Published contact information is not permission to send marketing email. Review the address and confirm your lawful basis before sending.</p>
             </div>
             {prospect.email && (recipientIssue(prospect.email) || needsDomainReview(prospect)) && (
               <div className="work-notice">
