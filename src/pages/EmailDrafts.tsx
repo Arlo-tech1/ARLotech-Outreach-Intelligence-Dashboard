@@ -37,6 +37,7 @@ import { assessEmailQuality } from '@/lib/growthIntelligence'
 import { containsEmailJargon, containsExternalAuditReference, invitesWebsiteFeedback } from '@/lib/emailCopy'
 import { getOutreachFunctionError } from '@/lib/outreachFunctionError'
 import { mapWithConcurrency } from '@/lib/mapWithConcurrency'
+import { researchedBusinessEmail } from '@/lib/publicEmailResearch'
 import {
   AI_EMAIL_APPROACHES,
   generateAiOutreachDraft,
@@ -559,7 +560,9 @@ export function EmailDraftsPage() {
     const prospect = outreachProspectRows.find((item) => item.id === draft.prospect_id)
     if (!prospect) return 'The linked prospect is unavailable.'
     if (!prospect.email?.trim()) {
-      return 'Sending unavailable: no sending address assigned. Public research emails are not sending recipients.'
+      return researchedBusinessEmail(prospect.notes)
+        ? 'Choose “Use public email” below to add a recipient for this draft.'
+        : 'Add an email address to this prospect before sending.'
     }
     if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(prospect.email.trim())) {
       return 'The assigned sending address is invalid.'
@@ -1218,6 +1221,32 @@ export function EmailDraftsPage() {
     onError: (error: Error) => toast.error(error.message || 'Could not send this email.'),
   })
 
+  const assignResearchEmailMutation = useMutation({
+    mutationFn: async (prospect: OutreachProspect) => {
+      const address = researchedBusinessEmail(prospect.notes)
+      if (!address || recipientIssue(address)) throw new Error('No usable public email is available for this prospect.')
+      const userId = await getCurrentUserId()
+      const update = supabase.from('prospects')
+        .update({ email: address })
+        .eq('user_id', userId)
+        .eq('id', prospect.id)
+        .eq('notes', prospect.notes!)
+      const { data, error } = await (prospect.email === null
+        ? update.is('email', null)
+        : update.eq('email', prospect.email)).select('id')
+      if (error) throw error
+      if (!data?.length) throw new Error('The contact changed. Refresh and review the current address before trying again.')
+      return address
+    },
+    onSuccess: async (address: string) => {
+      setSavedDraftComplianceConfirmed(false)
+      setSelectedDraftIds([])
+      await queryClient.invalidateQueries({ queryKey: ['/prospects'] })
+      toast.success(`Recipient added: ${address}. Review the draft before sending.`)
+    },
+    onError: (error: Error) => toast.error(error.message || 'Could not add the recipient.'),
+  })
+
   const savedDraftSendMutation = useMutation({
     mutationFn: async (draftsToSend: EmailDraft[]): Promise<SavedDraftSendMutationResult> => {
       if (!savedDraftComplianceConfirmed) {
@@ -1649,13 +1678,15 @@ export function EmailDraftsPage() {
         </nav>
       </header>
       <div hidden={view !== 'manual'}>
-      <Card className="space-y-4 p-4 sm:p-6">
-        <div>
-          <h2 className="text-lg font-semibold text-slate-800">{localStorage.getItem('arlotech-login-mode') === 'blacksite' ? 'ASSEMBLE SINGLE TRANSMISSION' : 'Write a one-off email'}</h2>
-          <p className="mt-1 text-sm text-slate-500">
-            Add a recipient, write your message and review it before sending.
-          </p>
+      <Card className="overflow-hidden p-0">
+        <div className="border-b border-slate-200 bg-slate-50 px-5 py-5 sm:px-7">
+          <div className="flex items-start gap-3">
+            <div className="flex h-10 w-10 shrink-0 items-center justify-center rounded-xl bg-white text-arlotech shadow-sm"><Mail aria-hidden="true" className="h-5 w-5" /></div>
+            <div><h2 className="text-lg font-semibold text-slate-900">Write an email</h2>
+              <p className="mt-1 text-sm text-slate-500">Write to one person and review your message before sending.</p></div>
+          </div>
         </div>
+        <div className="space-y-5 p-5 sm:p-7">
         {(suppressionError || sentHistoryError || inboundReplyError) && (
           <p className="rounded-lg border border-red-200 bg-red-50 p-3 text-sm text-red-700" role="alert">
             Manual sending is disabled until suppression, send history, and recent replies can be checked.
@@ -1670,9 +1701,10 @@ export function EmailDraftsPage() {
             onChange={(event) => {
               setManualRecipient(event.target.value)
               setManualSendResult(null)
+              setManualComplianceConfirmed(false)
             }}
             placeholder="recipient@example.com"
-            className="w-full rounded-lg border border-slate-300 px-3 py-2 text-sm focus:border-arlotech focus:outline-none focus:ring-2 focus:ring-arlotech/20"
+            className="w-full rounded-xl border border-slate-300 bg-white px-4 py-3 text-sm focus:border-arlotech focus:outline-none focus:ring-2 focus:ring-arlotech/20"
           />
         </label>
         {manualRecipient.trim() && manualIssue && (
@@ -1693,8 +1725,9 @@ export function EmailDraftsPage() {
           <input
             value={manualSubject}
             maxLength={200}
+            placeholder="What is your email about?"
             onChange={(event) => setManualSubject(event.target.value)}
-            className="w-full rounded-lg border border-slate-300 px-3 py-2 text-sm focus:border-arlotech focus:outline-none focus:ring-2 focus:ring-arlotech/20"
+            className="w-full rounded-xl border border-slate-300 bg-white px-4 py-3 text-sm focus:border-arlotech focus:outline-none focus:ring-2 focus:ring-arlotech/20"
           />
         </label>
         <label className="block space-y-1">
@@ -1702,15 +1735,16 @@ export function EmailDraftsPage() {
           <textarea
             value={manualBody}
             maxLength={12000}
-            rows={7}
+            rows={10}
+            placeholder="Write your message here…"
             onChange={(event) => setManualBody(event.target.value)}
-            className="w-full resize-y rounded-lg border border-slate-300 px-3 py-2 text-sm leading-6 focus:border-arlotech focus:outline-none focus:ring-2 focus:ring-arlotech/20"
+            className="w-full resize-y rounded-xl border border-slate-300 bg-white px-4 py-3 text-sm leading-6 focus:border-arlotech focus:outline-none focus:ring-2 focus:ring-arlotech/20"
           />
         </label>
-        <p className="text-xs text-slate-500">
-          Sent outreach includes your configured postal address and a working unsubscribe link.
-        </p>
-        <label className="flex items-start gap-2 text-sm text-slate-600">
+        <div className="rounded-xl border border-slate-200 bg-slate-50 p-4">
+        <p className="text-sm font-semibold text-slate-800">Before you send</p>
+        <p className="mt-1 text-xs leading-5 text-slate-500">Your configured postal address and unsubscribe link will be included automatically.</p>
+        <label className="mt-3 flex items-start gap-2 text-sm text-slate-600">
           <input
             type="checkbox"
             checked={manualComplianceConfirmed}
@@ -1719,6 +1753,7 @@ export function EmailDraftsPage() {
           />
           <span>I reviewed this recipient and have a lawful basis to contact them.</span>
         </label>
+        </div>
         {manualSendResult && (
           <p
             className={`rounded-lg p-3 text-sm ${
@@ -1738,7 +1773,8 @@ export function EmailDraftsPage() {
             Previously contacted: this address has received an email from your account. You can resend, but please review the message carefully.
           </p>
         )}
-        <div className="flex justify-end">
+        <div className="flex flex-col-reverse gap-2 border-t border-slate-100 pt-4 sm:flex-row sm:items-center sm:justify-between">
+          <p className="text-xs text-slate-500">Review the recipient and message before sending.</p>
           <Button
             disabled={
               manualSendMutation.isPending ||
@@ -1767,6 +1803,7 @@ export function EmailDraftsPage() {
             <Send className="h-4 w-4" />
             {manualSendMutation.isPending ? 'Sending...' : 'Send email'}
           </Button>
+        </div>
         </div>
       </Card>
 
@@ -2647,6 +2684,15 @@ export function EmailDraftsPage() {
                   {draft.website_analysis_id ? ` · Audit: ${draftAnalysis?.website_url || 'linked audit'}` : ''}
                 </p>
                 {draftProspect && <DraftContactSummary prospect={draftProspect} />}
+                {draftProspect && !draftProspect.email?.trim() && researchedBusinessEmail(draftProspect.notes) && (
+                  <div className="mt-2">
+                    <Button variant="secondary" size="sm" disabled={assignResearchEmailMutation.isPending}
+                      onClick={() => assignResearchEmailMutation.mutate(draftProspect)}>
+                      <Mail className="h-4 w-4" /> {assignResearchEmailMutation.isPending ? 'Adding recipient…' : 'Use public email'}
+                    </Button>
+                    <p className="mt-1 text-xs text-slate-500">Adds this address to the prospect. Review the message before sending.</p>
+                  </div>
+                )}
                 <p className="mt-2 whitespace-pre-wrap text-sm text-slate-500 line-clamp-3">{draft.body}</p>
                 <p className="mt-2 text-xs text-slate-400">
                   {draft.status.replaceAll('_', ' ')} · Created {draft.created_at ? new Date(draft.created_at).toLocaleDateString() : 'date unavailable'}
