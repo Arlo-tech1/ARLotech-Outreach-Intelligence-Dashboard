@@ -1784,6 +1784,111 @@ export function EmailDraftsPage() {
           </details>
         </div>
 
+        {(outreachProspectsError || outreachAnalysesError || suppressionError || sentHistoryError || inboundReplyError) && (
+          <p className="rounded-lg border border-red-200 bg-red-50 p-3 text-sm text-red-700" role="alert">
+            Could not load outreach eligibility data. Sending is disabled until those records can be checked.
+            {[outreachProspectsError, outreachAnalysesError, suppressionError, sentHistoryError, inboundReplyError]
+              .filter((queryError): queryError is Error => queryError instanceof Error)
+              .map((queryError) => queryError.message)
+              .join(' ')}
+          </p>
+        )}
+
+        <div className="flex items-start justify-between gap-3">
+          <div><h3 className="text-base font-semibold text-slate-900">1. Choose prospects</h3><p className="mt-1 text-sm text-slate-500">Select the businesses you want to write to.</p></div>
+          <span className="shrink-0 rounded-full bg-slate-100 px-3 py-1 text-xs font-medium text-slate-600">{validSelectedOutreachIds.length} selected</span>
+        </div>
+        <div className="flex flex-wrap items-center gap-3">
+          <input type="search" aria-label="Search outreach prospects" placeholder="Search business, email or website"
+            className="min-w-0 flex-1 rounded-lg border border-slate-300 px-3 py-2 text-sm"
+            value={outreachSearch} onChange={e => setOutreachSearch(e.target.value)} />
+          <label className="flex items-center gap-2 text-sm">
+            <input type="checkbox" checked={reviewOnly} onChange={e => setReviewOnly(e.target.checked)} />
+            New with contact and audit ({reviewCandidates.length})
+          </label>
+        </div>
+        {outreachProspectsLoading || outreachAnalysesLoading || suppressionLoading || inboundReplyLoading ? (
+          <div className="h-24 animate-pulse rounded-lg bg-slate-100" />
+        ) : (
+          <div className="max-h-80 space-y-2 overflow-y-auto rounded-xl border border-slate-200 bg-white p-2">
+            {visibleProspects.length === 0 && <p className="p-3 text-sm text-slate-500">No matching prospects.</p>}
+            {visibleProspects.map((prospect: OutreachProspect) => {
+              const draftBlockReason = getDraftBlockReason(prospect)
+              const sendBlockReason = getOutreachBlockReason(prospect)
+              const selected = validSelectedOutreachIds.includes(prospect.id)
+              return (
+                <label
+                  key={prospect.id}
+                  className={`flex min-w-0 items-start gap-3 rounded-lg p-3 ${
+                    draftBlockReason ? 'bg-slate-50 text-slate-400' : 'cursor-pointer hover:bg-slate-50'
+                  }`}
+                >
+                  <input
+                    type="checkbox"
+                    className="mt-1 h-4 w-4 shrink-0 accent-arlotech"
+                    checked={selected}
+                    disabled={!!draftBlockReason}
+                    onChange={() => {
+                      clearProspectPrefill()
+                      setOutreachPreviews([])
+                      setOutreachResults([])
+                      setSelectedOutreachIds((current) => {
+                        const eligibleCurrent = current.filter((id) => {
+                          const currentProspect = outreachProspectById.get(id)
+                          return !!currentProspect && !getDraftBlockReason(currentProspect)
+                        })
+                        if (eligibleCurrent.includes(prospect.id)) return eligibleCurrent.filter((id) => id !== prospect.id)
+                        if (prospect.email && eligibleCurrent.some(id => mailbox(prospectFor(id)?.email) === mailbox(prospect.email))) {
+                          toast.error(duplicateWarning)
+                          return eligibleCurrent
+                        }
+                        if (eligibleCurrent.length >= MAX_OUTREACH_BATCH_SIZE) {
+                          toast.error(`Select up to ${MAX_OUTREACH_BATCH_SIZE} prospects per batch.`)
+                          return eligibleCurrent
+                        }
+                        return [...eligibleCurrent, prospect.id]
+                      })
+                    }}
+                    aria-label={`Select ${prospect.business_name} for outreach`}
+                  />
+                  <span className="min-w-0 flex-1">
+                    <span className="flex flex-wrap items-center gap-2 break-words text-sm font-medium text-slate-800">
+                      {prospect.business_name}
+                      {hasPreviousSend(prospect) && (
+                        <span className="rounded-full border border-amber-300 bg-amber-100 px-2 py-0.5 text-[11px] font-semibold text-amber-900">
+                          Previously contacted
+                        </span>
+                      )}
+                    </span>
+                    <span className="block break-all text-xs text-slate-500">{prospect.email || 'No email address'}</span>
+                    {needsDomainReview(prospect) && <span className="text-xs text-amber-800">Confirm the email domain belongs to this business.</span>}
+                    <span className="mt-1 block text-xs text-slate-500">
+                      {draftBlockReason
+                        ? draftBlockReason
+                        : sendBlockReason
+                          ? `Draft can be created, but sending is blocked: ${sendBlockReason}`
+                        : hasPreviousSend(prospect)
+                          ? 'Review before sending again'
+                          : 'Website link recorded'}
+                    </span>
+                  </span>
+                </label>
+              )
+            })}
+            {requestedProspectBlockReason && (
+              <p role="alert" className="p-3 text-sm text-amber-700">
+                Suggested prospect was not selected: {requestedProspectBlockReason}.
+              </p>
+            )}
+            {emailOutreachProspectRows.length === 0 && (
+              <p className="p-4 text-center text-sm text-slate-500">Add prospects with website links to prepare email drafts.</p>
+            )}
+          </div>
+        )}
+
+        <details className="rounded-xl border border-slate-200 bg-slate-50 p-4">
+          <summary className="cursor-pointer text-sm font-semibold text-slate-800">Customize your emails <span className="font-normal text-slate-500">· optional</span></summary>
+          <div className="mt-4 space-y-4">
         <div className="grid gap-4 sm:grid-cols-2 lg:grid-cols-3">
           <label className="block space-y-1">
             <span className="text-sm font-medium text-slate-700">Generator</span>
@@ -1950,108 +2055,12 @@ export function EmailDraftsPage() {
           </div>
         </details>
 
-        {(outreachProspectsError || outreachAnalysesError || suppressionError || sentHistoryError || inboundReplyError) && (
-          <p className="rounded-lg border border-red-200 bg-red-50 p-3 text-sm text-red-700" role="alert">
-            Could not load outreach eligibility data. Sending is disabled until those records can be checked.
-            {[outreachProspectsError, outreachAnalysesError, suppressionError, sentHistoryError, inboundReplyError]
-              .filter((queryError): queryError is Error => queryError instanceof Error)
-              .map((queryError) => queryError.message)
-              .join(' ')}
-          </p>
-        )}
-
-        <div className="flex flex-wrap items-center gap-3">
-          <input type="search" aria-label="Search outreach prospects" placeholder="Search business, email or website"
-            className="min-w-0 flex-1 rounded-lg border border-slate-300 px-3 py-2 text-sm"
-            value={outreachSearch} onChange={e => setOutreachSearch(e.target.value)} />
-          <label className="flex items-center gap-2 text-sm">
-            <input type="checkbox" checked={reviewOnly} onChange={e => setReviewOnly(e.target.checked)} />
-            New with contact and audit ({reviewCandidates.length})
-          </label>
-        </div>
-        {outreachProspectsLoading || outreachAnalysesLoading || suppressionLoading || inboundReplyLoading ? (
-          <div className="h-24 animate-pulse rounded-lg bg-slate-100" />
-        ) : (
-          <div className="max-h-80 space-y-2 overflow-y-auto rounded-lg border border-slate-200 p-2">
-            {visibleProspects.length === 0 && <p className="p-3 text-sm text-slate-500">No matching prospects.</p>}
-            {visibleProspects.map((prospect: OutreachProspect) => {
-              const draftBlockReason = getDraftBlockReason(prospect)
-              const sendBlockReason = getOutreachBlockReason(prospect)
-              const selected = validSelectedOutreachIds.includes(prospect.id)
-              return (
-                <label
-                  key={prospect.id}
-                  className={`flex min-w-0 items-start gap-3 rounded-lg p-3 ${
-                    draftBlockReason ? 'bg-slate-50 text-slate-400' : 'cursor-pointer hover:bg-slate-50'
-                  }`}
-                >
-                  <input
-                    type="checkbox"
-                    className="mt-1 h-4 w-4 shrink-0 accent-arlotech"
-                    checked={selected}
-                    disabled={!!draftBlockReason}
-                    onChange={() => {
-                      clearProspectPrefill()
-                      setOutreachPreviews([])
-                      setOutreachResults([])
-                      setSelectedOutreachIds((current) => {
-                        const eligibleCurrent = current.filter((id) => {
-                          const currentProspect = outreachProspectById.get(id)
-                          return !!currentProspect && !getDraftBlockReason(currentProspect)
-                        })
-                        if (eligibleCurrent.includes(prospect.id)) return eligibleCurrent.filter((id) => id !== prospect.id)
-                        if (prospect.email && eligibleCurrent.some(id => mailbox(prospectFor(id)?.email) === mailbox(prospect.email))) {
-                          toast.error(duplicateWarning)
-                          return eligibleCurrent
-                        }
-                        if (eligibleCurrent.length >= MAX_OUTREACH_BATCH_SIZE) {
-                          toast.error(`Select up to ${MAX_OUTREACH_BATCH_SIZE} prospects per batch.`)
-                          return eligibleCurrent
-                        }
-                        return [...eligibleCurrent, prospect.id]
-                      })
-                    }}
-                    aria-label={`Select ${prospect.business_name} for outreach`}
-                  />
-                  <span className="min-w-0 flex-1">
-                    <span className="flex flex-wrap items-center gap-2 break-words text-sm font-medium text-slate-800">
-                      {prospect.business_name}
-                      {hasPreviousSend(prospect) && (
-                        <span className="rounded-full border border-amber-300 bg-amber-100 px-2 py-0.5 text-[11px] font-semibold text-amber-900">
-                          Previously contacted
-                        </span>
-                      )}
-                    </span>
-                    <span className="block break-all text-xs text-slate-500">{prospect.email || 'No email address'}</span>
-                    {needsDomainReview(prospect) && <span className="text-xs text-amber-800">Confirm the email domain belongs to this business.</span>}
-                    <span className="mt-1 block text-xs text-slate-500">
-                      {draftBlockReason
-                        ? draftBlockReason
-                        : sendBlockReason
-                          ? `Draft can be created, but sending is blocked: ${sendBlockReason}`
-                        : hasPreviousSend(prospect)
-                          ? 'Review before sending again'
-                          : 'Website link recorded'}
-                    </span>
-                  </span>
-                </label>
-              )
-            })}
-            {requestedProspectBlockReason && (
-              <p role="alert" className="p-3 text-sm text-amber-700">
-                Suggested prospect was not selected: {requestedProspectBlockReason}.
-              </p>
-            )}
-            {emailOutreachProspectRows.length === 0 && (
-              <p className="p-4 text-center text-sm text-slate-500">Add prospects with website links to prepare email drafts.</p>
-            )}
           </div>
-        )}
+        </details>
 
         <div className="flex flex-col-reverse gap-3 sm:flex-row sm:items-center sm:justify-between">
-          <p className="text-xs text-slate-500">{validSelectedOutreachIds.length} / {MAX_OUTREACH_BATCH_SIZE} selected</p>
+          <p className="text-sm text-slate-600"><strong>2. Generate and review</strong><span className="block text-xs text-slate-500">{validSelectedOutreachIds.length} of {MAX_OUTREACH_BATCH_SIZE} selected · Nothing is sent yet</span></p>
           <Button
-            variant="secondary"
             onClick={prepareOutreachPreviews}
             disabled={
               aiGenerating ||
@@ -2439,7 +2448,9 @@ export function EmailDraftsPage() {
 
       </div>
       <div hidden={view !== 'saved'} className="space-y-4">
-      {!showForm && (contactsError
+      {!showForm && <details className="rounded-xl border border-slate-200 bg-white p-4">
+        <summary className="cursor-pointer text-sm font-semibold text-slate-700">Recipient checks</summary>
+        <div className="mt-3">{contactsError
         ? <p className="work-notice" role="alert">Could not check recipients. Refresh before sending.</p>
         : contactsLoading
           ? <small role="status">Checking recipients…</small>
@@ -2447,7 +2458,8 @@ export function EmailDraftsPage() {
               setReviewOnly(true)
               setOutreachSearch('')
               setView('outreach')
-            }} />)}
+            }} />}</div>
+      </details>}
       {showForm && <div ref={editor} className="scroll-mt-4">
         <Card className="space-y-4 p-6">
           <div className="flex items-center justify-between">
@@ -2467,8 +2479,8 @@ export function EmailDraftsPage() {
             <label htmlFor="draft-subject" className="block text-sm font-medium text-slate-700">Subject</label>
             <input id="draft-subject" value={subject} onChange={(event) => setSubject(event.target.value)} className="w-full rounded-lg border border-slate-300 px-3 py-2 text-sm focus:border-arlotech focus:outline-none focus:ring-2 focus:ring-arlotech/20" />
           </div>
-          <Textarea label="Body" value={body} onChange={setBody} rows={6} />
-          <div className="rounded-lg border border-slate-200 bg-slate-50 p-3"><div className="flex items-center justify-between"><p className="text-sm font-semibold text-slate-800">Email quality check</p><span className="text-sm font-bold text-slate-700">{draftQuality.score}/100</span></div><div className="mt-2 h-2 overflow-hidden rounded-full bg-slate-200"><div className="h-full rounded-full bg-arlotech" style={{ width: `${draftQuality.score}%` }} /></div><div className="mt-2 grid gap-1 sm:grid-cols-2">{draftQuality.checks.map(check => <p key={check.label} className={`text-xs ${check.pass ? 'text-emerald-700' : check.severity === 'error' ? 'text-red-700' : 'text-amber-700'}`}>{check.pass ? '✓' : '•'} {check.label === 'No recent duplicate' ? 'No previous send to this address' : check.label}</p>)}</div><p className="mt-2 text-[11px] text-slate-500">Advisory checks only. Review the recipient, conversation history, consent and claims before sending.</p></div>
+          <Textarea label="Message" value={body} onChange={setBody} rows={10} />
+          <details className="rounded-lg border border-slate-200 bg-slate-50 p-3"><summary className="cursor-pointer text-sm font-semibold text-slate-800">Review writing suggestions</summary><div className="mt-3 flex items-center justify-between"><p className="text-sm font-semibold text-slate-800">Email quality check</p><span className="text-sm font-bold text-slate-700">{draftQuality.score}/100</span></div><div className="mt-2 h-2 overflow-hidden rounded-full bg-slate-200"><div className="h-full rounded-full bg-arlotech" style={{ width: `${draftQuality.score}%` }} /></div><div className="mt-2 grid gap-1 sm:grid-cols-2">{draftQuality.checks.map(check => <p key={check.label} className={`text-xs ${check.pass ? 'text-emerald-700' : check.severity === 'error' ? 'text-red-700' : 'text-amber-700'}`}>{check.pass ? '✓' : '•'} {check.label === 'No recent duplicate' ? 'No previous send to this address' : check.label}</p>)}</div><p className="mt-2 text-[11px] text-slate-500">Advisory checks only. Review the recipient, conversation history, consent and claims before sending.</p></details>
           <div className="grid gap-4 sm:grid-cols-2 lg:grid-cols-3">
             <div className="space-y-1">
               <label htmlFor="draft-campaign" className="block text-sm font-medium text-slate-700">Campaign (optional)</label>
@@ -2512,8 +2524,9 @@ export function EmailDraftsPage() {
         </Card>
       </div>}
 
-      <Card className="grid gap-3 p-4 sm:grid-cols-2 lg:grid-cols-4">
-        <label className="space-y-1">
+      <Card className="space-y-3 p-4">
+        <div className="flex items-center justify-between gap-3"><div><h2 className="font-semibold text-slate-900">Your drafts</h2><p className="text-xs text-slate-500">Find, edit and prepare your saved emails.</p></div><span className="rounded-full bg-slate-100 px-3 py-1 text-xs font-medium text-slate-600">{filteredDraftRows.length} shown</span></div>
+        <label className="block space-y-1">
           <span className="text-xs font-medium text-slate-600">Search drafts</span>
           <input
             type="search"
@@ -2523,6 +2536,9 @@ export function EmailDraftsPage() {
             className="w-full rounded-lg border border-slate-300 px-3 py-2 text-sm"
           />
         </label>
+        <details className="rounded-lg border border-slate-200 p-3">
+          <summary className="cursor-pointer text-sm font-medium text-slate-700">Filter drafts</summary>
+          <div className="mt-3 grid gap-3 sm:grid-cols-3">
         <label className="space-y-1">
           <span className="text-xs font-medium text-slate-600">Status</span>
           <select value={draftStatusFilter} onChange={(event) => setDraftStatusFilter(event.target.value)} className="w-full rounded-lg border border-slate-300 px-3 py-2 text-sm">
@@ -2548,6 +2564,8 @@ export function EmailDraftsPage() {
             {campaignOptions.map((campaign) => <option key={campaign.id} value={campaign.id}>{campaign.name}</option>)}
           </select>
         </label>
+          </div>
+        </details>
       </Card>
 
       <Card className="space-y-4 p-4 sm:p-5">
@@ -2555,8 +2573,7 @@ export function EmailDraftsPage() {
           <div>
             <h2 className="font-semibold text-slate-800">Send saved drafts</h2>
             <p className="mt-1 text-xs text-slate-500">
-              Send one draft from its card or select several for a bulk send. First contacts use plain text unless the draft mentions a report. Follow-ups with a website include the current review.
-              Review recipients and confirm a lawful basis before sending.
+              Select your drafts, review each recipient and confirm before sending.
             </p>
           </div>
           <div className="flex flex-wrap items-center gap-2">
@@ -2734,7 +2751,7 @@ export function EmailDraftsPage() {
           )
         })}
         {draftRows.length === 0 && (
-          <Card className="p-6 text-center text-sm text-slate-500">No drafts yet. Create a draft to get started.</Card>
+          <Card className="p-8 text-center"><Mail aria-hidden="true" className="mx-auto h-8 w-8 text-slate-400" /><p className="mt-3 font-semibold text-slate-800">No drafts yet</p><p className="mt-1 text-sm text-slate-500">Create one yourself or generate drafts for your prospects.</p><div className="mt-4 flex flex-wrap justify-center gap-2"><Button onClick={() => { closeForm(); setShowForm(true) }}><Plus className="h-4 w-4" /> New draft</Button><Button variant="secondary" onClick={() => setView('outreach')}>Choose prospects</Button></div></Card>
         )}
         {draftRows.length > 0 && filteredDraftRows.length === 0 && (
           <Card className="p-6 text-center text-sm text-slate-500">No drafts match the selected search and filters.</Card>
