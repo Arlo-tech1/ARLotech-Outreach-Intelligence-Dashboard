@@ -1623,27 +1623,37 @@ export function EmailDraftsPage() {
 
   return (
     <div className="space-y-6">
-      <div className="work-heading">
-        <div>
-          <h1 className="text-2xl font-bold text-slate-800">{localStorage.getItem('arlotech-login-mode') === 'blacksite' ? 'PAYLOAD ASSEMBLY' : 'Email Drafts'}</h1>
-          <p className="mt-1 text-sm text-slate-500">Create drafts and prepare evidence-based outreach batches.</p>
+      <header className="rounded-2xl border border-slate-200 bg-white p-5 shadow-sm sm:p-7">
+        <div className="flex flex-wrap items-start justify-between gap-4">
+          <div>
+            <p className="text-xs font-semibold uppercase tracking-widest text-arlotech">Outreach workspace</p>
+            <h1 className="mt-2 text-2xl font-bold tracking-tight text-slate-900">Email Drafts</h1>
+            <p className="mt-1 text-sm text-slate-500">Write, review and send your emails in one place.</p>
+          </div>
+          <Button onClick={() => { setView('saved'); if (showForm) { editor.current?.scrollIntoView(); return }; closeForm(); setShowForm(true) }}>
+            <Plus className="h-4 w-4" /> {showForm ? 'Resume draft' : 'New draft'}
+          </Button>
         </div>
-        <Button onClick={() => { setView('saved'); if (showForm) { editor.current?.scrollIntoView(); return }; closeForm(); setShowForm(true) }}>
-          <Plus className="h-4 w-4" /> {showForm ? 'Resume draft' : 'New draft'}
-        </Button>
-      </div>
-
-      <nav className="work-switch" aria-label="Draft workspace">
-        <button aria-pressed={view === 'saved'} onClick={() => setView('saved')}>Saved <span>{draftRows.length}</span></button>
-        <button aria-pressed={view === 'outreach'} onClick={() => setView('outreach')}>Outreach <span>{validSelectedOutreachIds.length || 'Batch'}</span></button>
-        <button aria-pressed={view === 'manual'} onClick={() => setView('manual')}>One-off email</button>
-      </nav>
+        <nav className="mt-6 grid gap-2 sm:grid-cols-3" aria-label="Draft workspace">
+          {([
+            { id: 'saved', title: 'Saved drafts', detail: `${draftRows.length} saved`, icon: Pencil },
+            { id: 'outreach', title: 'Create for prospects', detail: 'Prepare a batch', icon: Sparkles },
+            { id: 'manual', title: 'Write an email', detail: 'Send to one person', icon: Mail },
+          ] as const).map(({ id, title, detail, icon: Icon }) => (
+            <button key={id} type="button" aria-pressed={view === id} onClick={() => setView(id)}
+              className={`flex min-h-20 items-center gap-3 rounded-xl border p-4 text-left transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-arlotech ${view === id ? 'border-arlotech bg-arlotech/5 text-slate-900' : 'border-slate-200 text-slate-600 hover:border-slate-300 hover:bg-slate-50'}`}>
+              <Icon aria-hidden="true" className="h-5 w-5 shrink-0 text-arlotech" />
+              <span><span className="block text-sm font-semibold">{title}</span><span className="mt-1 block text-xs text-slate-500">{detail}</span></span>
+            </button>
+          ))}
+        </nav>
+      </header>
       <div hidden={view !== 'manual'}>
       <Card className="space-y-4 p-4 sm:p-6">
         <div>
           <h2 className="text-lg font-semibold text-slate-800">{localStorage.getItem('arlotech-login-mode') === 'blacksite' ? 'ASSEMBLE SINGLE TRANSMISSION' : 'Write a one-off email'}</h2>
           <p className="mt-1 text-sm text-slate-500">
-            Enter any recipient and write your own message. It is sent through the same authenticated Resend function and recorded in your email history.
+            Add a recipient, write your message and review it before sending.
           </p>
         </div>
         {(suppressionError || sentHistoryError || inboundReplyError) && (
@@ -1766,9 +1776,12 @@ export function EmailDraftsPage() {
         <div>
           <h2 className="text-lg font-semibold text-slate-800">{localStorage.getItem('arlotech-login-mode') === 'blacksite' ? 'BATCH TRANSMISSION ASSEMBLY' : 'Outreach batch drafts'}</h2>
           <p className="mt-1 text-sm text-slate-500">
-            Generate AI-assisted, evidence-based drafts, review or edit each one, and save it when ready. Generation never sends email. AI batches are limited to {MAX_AI_GENERATION_BATCH_SIZE} and 40 AI requests per rolling 24 hours; sending is processed in batches of {MAX_SEND_REQUEST_SIZE}, up to 50 per rolling 24 hours.
-            The AI uses the saved contact name, relevant business details, website URL, category, location, notes, saved page context, and—when available—verified observations from the matching website review. It receives the saved audit data, not the finished PDF file. AI-generated website outreach requires an eligible recipient and a matching audit with actionable evidence; saved drafts can be sent without an audit unless they claim to include a website report.
+            Choose your prospects and generate drafts to review before sending.
           </p>
+          <details className="mt-2 text-sm text-slate-500">
+            <summary className="cursor-pointer font-medium text-slate-600">How batch drafts work</summary>
+            <p className="mt-2">AI uses saved business details and matching website review findings. Website outreach needs an eligible recipient and an actionable review. Generating drafts does not send them. AI batches are limited to {MAX_AI_GENERATION_BATCH_SIZE} prospects and 40 requests per rolling 24 hours. Sending is processed in groups of {MAX_SEND_REQUEST_SIZE}, up to 50 per rolling 24 hours.</p>
+          </details>
         </div>
 
         <div className="grid gap-4 sm:grid-cols-2 lg:grid-cols-3">
@@ -2731,3 +2744,4 @@ export function EmailDraftsPage() {
     </div>
   )
 }
+
