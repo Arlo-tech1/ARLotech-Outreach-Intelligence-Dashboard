@@ -1,13 +1,11 @@
 import { mailbox, recipientIssue } from '@/lib/recipientReview'
-import { contactMatch } from '../../supabase/functions/_shared/recipientQuality'
+import { contactMatch, researchedRecipient } from '../../supabase/functions/_shared/recipientQuality'
 
 const prefix = 'Public general/business-branded enquiries mailbox (research reference only): '
 export type PublicBusinessEmail = { address: string; sourceUrl: string }
 
 export function researchedBusinessEmail(notes?: string | null) {
-  const line = notes?.split(/\r?\n/).find(text => text.startsWith(prefix))
-  const address = mailbox(line?.slice(prefix.length))
-  return address && !recipientIssue(address) ? address : null
+  return researchedRecipient(notes)
 }
 
 export function validPublicBusinessEmail(value: PublicBusinessEmail | undefined, website?: string | null): value is PublicBusinessEmail {
@@ -28,3 +26,4 @@ export function appendResearchedBusinessEmail(notes: string | null, value: Publi
 export function hasEmailOnFile(prospect: { email?: string | null; notes?: string | null }) {
   return Boolean(researchedBusinessEmail(prospect.notes) || (prospect.email && !recipientIssue(prospect.email)))
 }
+

@@ -37,7 +37,7 @@ import { assessEmailQuality } from '@/lib/growthIntelligence'
 import { containsEmailJargon, containsExternalAuditReference, invitesWebsiteFeedback } from '@/lib/emailCopy'
 import { getOutreachFunctionError } from '@/lib/outreachFunctionError'
 import { mapWithConcurrency } from '@/lib/mapWithConcurrency'
-import { researchedBusinessEmail } from '@/lib/publicEmailResearch'
+import { prospectRecipient } from '../../supabase/functions/_shared/recipientQuality'
 import {
   AI_EMAIL_APPROACHES,
   generateAiOutreachDraft,
@@ -108,7 +108,7 @@ type OutreachProspect = Pick<
   Prospect,
   'id' | 'business_name' | 'business_name_verified' | 'contact_name' | 'email' | 'website' | 'business_category' | 'status'
   | 'city' | 'notes'
->
+> & { do_not_contact: boolean | null }
 
 interface OutreachSendResult {
   prospect_id: string | null
@@ -341,15 +341,16 @@ export function EmailDraftsPage() {
     queryKey: ['/prospects', 'draft-options'],
     queryFn: async () => {
       const userId = await getCurrentUserId()
-      return loadPages<Pick<Prospect, 'id' | 'business_name' | 'email'>>((start, end) => supabase
+      return loadPages<Pick<Prospect, 'id' | 'business_name' | 'email' | 'notes'>>((start, end) => supabase
         .from('prospects')
-        .select('id, business_name, email')
+        .select('id, business_name, email, notes')
         .eq('user_id', userId)
         .order('business_name')
         .order('id').range(start, end))
     },
   })
-  const prospectOptions = (prospects as Pick<Prospect, 'id' | 'business_name' | 'email'>[])
+  const prospectOptions = (prospects as Pick<Prospect, 'id' | 'business_name' | 'email' | 'notes'>[])
+    .map(prospect => ({ ...prospect, email: prospectRecipient(prospect) || null }))
     .filter((prospect) => !!prospect.email?.trim())
 
   const { data: emailProfile } = useQuery({
@@ -376,7 +377,7 @@ export function EmailDraftsPage() {
       const userId = await getCurrentUserId()
       return loadPages<OutreachProspect>((start, end) => supabase
         .from('prospects')
-        .select('id, business_name, business_name_verified, contact_name, email, website, business_category, city, status, notes')
+        .select('id, business_name, business_name_verified, contact_name, email, website, business_category, city, status, do_not_contact, notes')
         .eq('user_id', userId)
         .order('business_name')
         .order('id').range(start, end))
@@ -456,7 +457,9 @@ export function EmailDraftsPage() {
     email: signature.email.trim() || emailProfile?.email || DEFAULT_OUTREACH_SIGNATURE.email,
   }
 
-  const outreachProspectRows = outreachProspects as OutreachProspect[]
+  const outreachProspectRows = (outreachProspects as OutreachProspect[]).map(prospect => ({
+    ...prospect, email: prospectRecipient(prospect) || null,
+  }))
   const emailOutreachProspectRows = outreachProspectRows.filter((prospect) => !!prospect.website?.trim())
   const outreachAnalysisRows = outreachAnalyses as WebsiteAnalysis[]
   const suppressedEmailRows = suppressedRows as Array<{ normalized_email: string }>
@@ -501,6 +504,7 @@ export function EmailDraftsPage() {
   })
 
   const getOutreachBlockReason = (prospect: OutreachProspect) => {
+    if (prospect.do_not_contact || prospect.status === 'Do Not Contact') return 'Marked do not contact'
     if (!prospect.website?.trim()) return 'No website link'
     if (!prospect.email?.trim()) return 'No email address'
     if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(prospect.email.trim())) return 'Invalid email address'
@@ -526,6 +530,7 @@ export function EmailDraftsPage() {
     return null
   }
   const draftRestriction = (prospect: OutreachProspect) => {
+    if (prospect.do_not_contact || prospect.status === 'Do Not Contact') return 'Marked do not contact'
     if (suppressedEmails.has(prospect.email?.trim().toLowerCase() || '')) return 'On suppression list'
     if (hasReply(prospect)) return replyReason
     return prospect.website?.trim() ? null : 'No website link'
@@ -559,10 +564,9 @@ export function EmailDraftsPage() {
     }
     const prospect = outreachProspectRows.find((item) => item.id === draft.prospect_id)
     if (!prospect) return 'The linked prospect is unavailable.'
+    if (prospect.do_not_contact || prospect.status === 'Do Not Contact') return 'This prospect is marked do not contact.'
     if (!prospect.email?.trim()) {
-      return researchedBusinessEmail(prospect.notes)
-        ? 'Choose “Use public email” below to add a recipient for this draft.'
-        : 'Add an email address to this prospect before sending.'
+      return 'Add an email address to this prospect before sending.'
     }
     if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(prospect.email.trim())) {
       return 'The assigned sending address is invalid.'
@@ -1219,32 +1223,6 @@ export function EmailDraftsPage() {
       ])
     },
     onError: (error: Error) => toast.error(error.message || 'Could not send this email.'),
-  })
-
-  const assignResearchEmailMutation = useMutation({
-    mutationFn: async (prospect: OutreachProspect) => {
-      const address = researchedBusinessEmail(prospect.notes)
-      if (!address || recipientIssue(address)) throw new Error('No usable public email is available for this prospect.')
-      const userId = await getCurrentUserId()
-      const update = supabase.from('prospects')
-        .update({ email: address })
-        .eq('user_id', userId)
-        .eq('id', prospect.id)
-        .eq('notes', prospect.notes!)
-      const { data, error } = await (prospect.email === null
-        ? update.is('email', null)
-        : update.eq('email', prospect.email)).select('id')
-      if (error) throw error
-      if (!data?.length) throw new Error('The contact changed. Refresh and review the current address before trying again.')
-      return address
-    },
-    onSuccess: async (address: string) => {
-      setSavedDraftComplianceConfirmed(false)
-      setSelectedDraftIds([])
-      await queryClient.invalidateQueries({ queryKey: ['/prospects'] })
-      toast.success(`Recipient added: ${address}. Review the draft before sending.`)
-    },
-    onError: (error: Error) => toast.error(error.message || 'Could not add the recipient.'),
   })
 
   const savedDraftSendMutation = useMutation({
@@ -2684,15 +2662,6 @@ export function EmailDraftsPage() {
                   {draft.website_analysis_id ? ` · Audit: ${draftAnalysis?.website_url || 'linked audit'}` : ''}
                 </p>
                 {draftProspect && <DraftContactSummary prospect={draftProspect} />}
-                {draftProspect && !draftProspect.email?.trim() && researchedBusinessEmail(draftProspect.notes) && (
-                  <div className="mt-2">
-                    <Button variant="secondary" size="sm" disabled={assignResearchEmailMutation.isPending}
-                      onClick={() => assignResearchEmailMutation.mutate(draftProspect)}>
-                      <Mail className="h-4 w-4" /> {assignResearchEmailMutation.isPending ? 'Adding recipient…' : 'Use public email'}
-                    </Button>
-                    <p className="mt-1 text-xs text-slate-500">Adds this address to the prospect. Review the message before sending.</p>
-                  </div>
-                )}
                 <p className="mt-2 whitespace-pre-wrap text-sm text-slate-500 line-clamp-3">{draft.body}</p>
                 <p className="mt-2 text-xs text-slate-400">
                   {draft.status.replaceAll('_', ' ')} · Created {draft.created_at ? new Date(draft.created_at).toLocaleDateString() : 'date unavailable'}

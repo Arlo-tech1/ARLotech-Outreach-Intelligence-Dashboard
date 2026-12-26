@@ -13,6 +13,18 @@ export function mailbox(value?: string | null) {
   return value?.trim().toLowerCase() || ''
 }
 
+const publicResearchPrefix = 'Public general/business-branded enquiries mailbox (research reference only): '
+
+export function researchedRecipient(notes?: string | null): string | null {
+  const line = notes?.split(/\r?\n/).find(text => text.startsWith(publicResearchPrefix))
+  const value = mailbox(line?.slice(publicResearchPrefix.length))
+  return value && !recipientIssue(value) ? value : null
+}
+
+export function prospectRecipient(prospect?: { email?: string | null; notes?: string | null } | null): string {
+  return mailbox(prospect?.email) || researchedRecipient(prospect?.notes) || ''
+}
+
 export function recipientIssue(value?: string | null): string | null {
   const address = mailbox(value)
   if (!address) return 'No email address'
@@ -61,3 +73,4 @@ export function hasDuplicateMailboxes(addresses: Array<string | null | undefined
   const keys = addresses.map(mailbox).filter(Boolean)
   return new Set(keys).size !== keys.length
 }
+

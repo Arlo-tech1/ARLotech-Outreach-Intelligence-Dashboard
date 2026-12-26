@@ -1,5 +1,18 @@
 import { describe, expect, it } from 'vitest'
 import { researchedBusinessEmail, appendResearchedBusinessEmail, validPublicBusinessEmail, hasEmailOnFile } from './publicEmailResearch'
+import { prospectRecipient } from '../../supabase/functions/_shared/recipientQuality'
+
+describe('automatic draft recipient', () => {
+  it('uses the researched mailbox when no address was assigned', () => {
+    expect(prospectRecipient({ email: null, notes: 'Public general/business-branded enquiries mailbox (research reference only): INFO@acme.co.uk' })).toBe('info@acme.co.uk')
+  })
+  it('keeps an explicitly assigned address and does not extract unrelated or invalid notes', () => {
+    const notes = 'Public general/business-branded enquiries mailbox (research reference only): info@acme.co.uk'
+    expect(prospectRecipient({ email: ' OWNER@acme.co.uk ', notes })).toBe('owner@acme.co.uk')
+    expect(prospectRecipient({ email: null, notes: 'Private note info@acme.co.uk' })).toBe('')
+    expect(prospectRecipient({ email: '', notes: 'Public general/business-branded enquiries mailbox (research reference only): test@example.com' })).toBe('')
+  })
+})
 describe('published email research', () => {
   const value = { address: 'info@acme.co.uk', sourceUrl: 'https://acme.co.uk/contact' }
   it('reads existing notes and adds a source without changing prior text', () => {
@@ -30,3 +43,4 @@ describe('email contact availability', () => {
     expect(rows.map(hasEmailOnFile)).toEqual([true, true, false, false, false])
   })
 })
+

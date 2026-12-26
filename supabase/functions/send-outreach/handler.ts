@@ -1,4 +1,4 @@
-import { hasDuplicateMailboxes, mailbox, recipientIssue } from '../_shared/recipientQuality.ts'
+import { hasDuplicateMailboxes, mailbox, prospectRecipient, recipientIssue } from '../_shared/recipientQuality.ts'
 import { createClient } from 'https://esm.sh/@supabase/supabase-js@2'
 import { outreachEmailHtml, sentEmailBody } from '../_shared/outreachEmailTemplate.ts'
 import { createUnsubscribeToken, UNSUBSCRIBE_CONFIRMATION_URL } from '../_shared/unsubscribe.ts'
@@ -246,7 +246,7 @@ export async function handleOutreach(req: Request, worker?: { userId: string; cl
     const { data: prospects, error: prospectError } = prospectIds.length
       ? await supabase
           .from('prospects')
-          .select('id, user_id, business_name, email, website, status')
+          .select('id, user_id, business_name, email, notes, website, status, do_not_contact')
           .eq('user_id', userId)
           .in('id', prospectIds)
       : { data: [], error: null }
@@ -256,7 +256,7 @@ export async function handleOutreach(req: Request, worker?: { userId: string; cl
     // Resolve destinations from owned rows. A preview is a comparison value only.
     const reviewedAddresses = emails.map(email => email.manual
       ? email.recipient_email
-      : prospectById.get(email.prospect_id!)?.email)
+      : prospectRecipient(prospectById.get(email.prospect_id!)))
     if (hasDuplicateMailboxes(reviewedAddresses)) {
       return jsonResponse({ error: 'Two selected prospects share an email address. Choose one per mailbox.' }, 422)
     }
@@ -330,9 +330,7 @@ export async function handleOutreach(req: Request, worker?: { userId: string; cl
 
     for (const [index, email] of emails.entries()) {
       const prospect = email.prospect_id ? prospectById.get(email.prospect_id) : null
-      const recipient = email.manual
-        ? email.recipient_email
-        : prospect?.email?.trim().toLowerCase()
+      const recipient = email.manual ? email.recipient_email : prospectRecipient(prospect)
       const result = {
         prospect_id: email.prospect_id ?? null,
         recipient_email: recipient ?? '',
@@ -341,6 +339,10 @@ export async function handleOutreach(req: Request, worker?: { userId: string; cl
       }
       if (!email.manual && !prospect) {
         results.push({ ...result, error: 'Prospect not found or not owned by this account.' })
+        continue
+      }
+      if (prospect && (prospect.do_not_contact || prospect.status === 'Do Not Contact')) {
+        results.push({ ...result, error: 'This prospect is marked do not contact.' })
         continue
       }
       if (!recipient || !EMAIL_PATTERN.test(recipient)) {
@@ -556,3 +558,4 @@ export async function handleOutreach(req: Request, worker?: { userId: string; cl
     return jsonResponse({ error: getOutreachErrorMessage(error) }, 500)
   }
 }
+
