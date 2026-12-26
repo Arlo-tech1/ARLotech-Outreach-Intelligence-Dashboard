@@ -246,7 +246,7 @@ export async function handleOutreach(req: Request, worker?: { userId: string; cl
     const { data: prospects, error: prospectError } = prospectIds.length
       ? await supabase
           .from('prospects')
-          .select('id, user_id, business_name, email, notes, website, status, do_not_contact')
+          .select('id, user_id, business_name, email, notes, website, status')
           .eq('user_id', userId)
           .in('id', prospectIds)
       : { data: [], error: null }
@@ -341,7 +341,7 @@ export async function handleOutreach(req: Request, worker?: { userId: string; cl
         results.push({ ...result, error: 'Prospect not found or not owned by this account.' })
         continue
       }
-      if (prospect && (prospect.do_not_contact || prospect.status === 'Do Not Contact')) {
+      if (prospect && prospect.status === 'Do Not Contact') {
         results.push({ ...result, error: 'This prospect is marked do not contact.' })
         continue
       }

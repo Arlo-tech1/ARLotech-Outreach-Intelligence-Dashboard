@@ -108,7 +108,7 @@ type OutreachProspect = Pick<
   Prospect,
   'id' | 'business_name' | 'business_name_verified' | 'contact_name' | 'email' | 'website' | 'business_category' | 'status'
   | 'city' | 'notes'
-> & { do_not_contact: boolean | null }
+>
 
 interface OutreachSendResult {
   prospect_id: string | null
@@ -377,7 +377,7 @@ export function EmailDraftsPage() {
       const userId = await getCurrentUserId()
       return loadPages<OutreachProspect>((start, end) => supabase
         .from('prospects')
-        .select('id, business_name, business_name_verified, contact_name, email, website, business_category, city, status, do_not_contact, notes')
+        .select('id, business_name, business_name_verified, contact_name, email, website, business_category, city, status, notes')
         .eq('user_id', userId)
         .order('business_name')
         .order('id').range(start, end))
@@ -504,7 +504,7 @@ export function EmailDraftsPage() {
   })
 
   const getOutreachBlockReason = (prospect: OutreachProspect) => {
-    if (prospect.do_not_contact || prospect.status === 'Do Not Contact') return 'Marked do not contact'
+    if (prospect.status === 'Do Not Contact') return 'Marked do not contact'
     if (!prospect.website?.trim()) return 'No website link'
     if (!prospect.email?.trim()) return 'No email address'
     if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(prospect.email.trim())) return 'Invalid email address'
@@ -530,7 +530,7 @@ export function EmailDraftsPage() {
     return null
   }
   const draftRestriction = (prospect: OutreachProspect) => {
-    if (prospect.do_not_contact || prospect.status === 'Do Not Contact') return 'Marked do not contact'
+    if (prospect.status === 'Do Not Contact') return 'Marked do not contact'
     if (suppressedEmails.has(prospect.email?.trim().toLowerCase() || '')) return 'On suppression list'
     if (hasReply(prospect)) return replyReason
     return prospect.website?.trim() ? null : 'No website link'
@@ -564,7 +564,7 @@ export function EmailDraftsPage() {
     }
     const prospect = outreachProspectRows.find((item) => item.id === draft.prospect_id)
     if (!prospect) return 'The linked prospect is unavailable.'
-    if (prospect.do_not_contact || prospect.status === 'Do Not Contact') return 'This prospect is marked do not contact.'
+    if (prospect.status === 'Do Not Contact') return 'This prospect is marked do not contact.'
     if (!prospect.email?.trim()) {
       return 'Add an email address to this prospect before sending.'
     }
