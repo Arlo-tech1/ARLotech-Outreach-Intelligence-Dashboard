@@ -37,7 +37,7 @@ import { assessEmailQuality } from '@/lib/growthIntelligence'
 import { containsEmailJargon, containsExternalAuditReference, invitesWebsiteFeedback } from '@/lib/emailCopy'
 import { getOutreachFunctionError } from '@/lib/outreachFunctionError'
 import { mapWithConcurrency } from '@/lib/mapWithConcurrency'
-import { prospectRecipient } from '../../supabase/functions/_shared/recipientQuality'
+import { claimsWebsiteReport, prospectRecipient } from '../../supabase/functions/_shared/recipientQuality'
 import {
   AI_EMAIL_APPROACHES,
   generateAiOutreachDraft,
@@ -54,7 +54,6 @@ const MAX_AI_GENERATION_BATCH_SIZE = 10
 const MAX_ATTACHMENT_BASE64_LENGTH = 700_000
 const MAX_BATCH_ATTACHMENT_LENGTH = 4_500_000
 const SIGNATURE_STORAGE_KEY = 'arlotech-email-signature'
-const REPORT_ATTACHMENT_CLAIM = /your website review is attached|please see the attached|attached\s+pdf|(?:attached|attaching)\b.{0,50}\b(?:pdf|website review|website report)\b|\b(?:pdf|website review|website report)\b.{0,50}\b(?:attached|attaching)\b/i
 
 const strategyLabels: Record<OutreachStrategy, string> = {
   general_review: 'General website review',
@@ -549,16 +548,16 @@ export function EmailDraftsPage() {
     if (!draft.subject.trim() || draft.subject.length > 200 || !draft.body.trim() || draft.body.length > 12_000) {
       return 'Add a subject and message within the sending limits.'
     }
-    const claimsWebsiteReport = REPORT_ATTACHMENT_CLAIM.test(draft.body)
+    const reportClaim = claimsWebsiteReport(draft.body)
     if (
       outreachProspectsLoading || suppressionLoading || sentHistoryLoading || inboundReplyLoading ||
-      (claimsWebsiteReport && outreachAnalysesLoading)
+      (reportClaim && outreachAnalysesLoading)
     ) {
       return 'Loading recipient and sending eligibility.'
     }
     if (
       outreachProspectsError || suppressionError || sentHistoryError || inboundReplyError ||
-      (claimsWebsiteReport && outreachAnalysesError)
+      (reportClaim && outreachAnalysesError)
     ) {
       return 'Sending eligibility could not be verified.'
     }
@@ -575,10 +574,10 @@ export function EmailDraftsPage() {
     if (hasReply(prospect)) return replyReason
     const issue = recipientIssue(prospect.email)
     if (issue) return issue
-    if (claimsWebsiteReport && !prospect.website) {
+    if (reportClaim && !prospect.website) {
       return 'This email refers to an attached website review, but the prospect has no website to audit.'
     }
-    if (prospect.website && claimsWebsiteReport) {
+    if (prospect.website && reportClaim) {
       const currentAnalysis = analysisByProspect.get(prospect.id)
       if (!currentAnalysis || !hasMatchingWebsiteAnalysis(prospect, currentAnalysis)) {
         return 'A current website review is required for the attached report claim.'
@@ -1244,10 +1243,10 @@ export function EmailDraftsPage() {
         const prospect = outreachProspectRows.find((item) => item.id === draft.prospect_id)
         if (!prospect) throw new Error('A selected prospect is no longer available.')
 
-        const claimsWebsiteReport = REPORT_ATTACHMENT_CLAIM.test(draft.body)
-        const minimalFormat = !hasPreviousSend(prospect) && !claimsWebsiteReport
+        const reportClaim = claimsWebsiteReport(draft.body)
+        const minimalFormat = !hasPreviousSend(prospect) && !reportClaim
         let attachment: { filename: string; content: string } | undefined
-        if (claimsWebsiteReport && prospect.website) {
+        if (reportClaim && prospect.website) {
           const analysis = analysisByProspect.get(prospect.id)
           if (!analysis || !hasMatchingWebsiteAnalysis(prospect, analysis)) {
             throw new Error(`${prospect.business_name}: a current website review is required before sending.`)

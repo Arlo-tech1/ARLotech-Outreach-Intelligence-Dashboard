@@ -25,6 +25,10 @@ export function prospectRecipient(prospect?: { email?: string | null; notes?: st
   return mailbox(prospect?.email) || researchedRecipient(prospect?.notes) || ''
 }
 
+export function claimsWebsiteReport(body: string): boolean {
+  return /your website review is attached|please see the attached|\b(?:attached|attaching|attach|enclosed|enclosing)\b.{0,80}\b(?:review|report|pdf)\b|\b(?:review|report|pdf)\b.{0,80}\b(?:attached|enclosed)\b/i.test(body)
+}
+
 export function recipientIssue(value?: string | null): string | null {
   const address = mailbox(value)
   if (!address) return 'No email address'

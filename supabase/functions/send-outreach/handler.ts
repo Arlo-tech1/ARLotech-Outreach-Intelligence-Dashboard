@@ -1,4 +1,4 @@
-import { hasDuplicateMailboxes, mailbox, prospectRecipient, recipientIssue } from '../_shared/recipientQuality.ts'
+import { claimsWebsiteReport, hasDuplicateMailboxes, mailbox, prospectRecipient, recipientIssue } from '../_shared/recipientQuality.ts'
 import { createClient } from 'https://esm.sh/@supabase/supabase-js@2'
 import { outreachEmailHtml, sentEmailBody } from '../_shared/outreachEmailTemplate.ts'
 import { createUnsubscribeToken, UNSUBSCRIBE_CONFIRMATION_URL } from '../_shared/unsubscribe.ts'
@@ -15,7 +15,6 @@ const MAX_DAILY_SENDS = 50
 const MAX_ATTACHMENT_BASE64_LENGTH = 700_000
 const MAX_BATCH_ATTACHMENT_LENGTH = 4_500_000
 const EMAIL_PATTERN = /^[^\s@]+@[^\s@]+\.[^\s@]+$/
-const REPORT_ATTACHMENT_CLAIM = /your website review is attached|please see the attached|attached\s+pdf|(?:attached|attaching)\b.{0,50}\b(?:pdf|website review|website report)\b|\b(?:pdf|website review|website report)\b.{0,50}\b(?:attached|attaching)\b/i
 
 interface OutreachAttachment {
   filename: string
@@ -206,7 +205,7 @@ export async function handleOutreach(req: Request, worker?: { userId: string; cl
       if (minimalFormat && email.attachment !== undefined) {
         return jsonResponse({ error: 'Plain-text first-contact emails cannot include a website report PDF.' }, 400)
       }
-      if (!email.attachment && REPORT_ATTACHMENT_CLAIM.test(email.body)) {
+      if (!email.attachment && claimsWebsiteReport(email.body)) {
         return jsonResponse({ error: 'Remove the website report attachment claim or include the matching PDF.' }, 400)
       }
       if (email.attachment !== undefined) {

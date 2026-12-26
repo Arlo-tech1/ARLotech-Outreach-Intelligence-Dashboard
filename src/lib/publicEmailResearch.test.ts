@@ -1,6 +1,22 @@
 import { describe, expect, it } from 'vitest'
 import { researchedBusinessEmail, appendResearchedBusinessEmail, validPublicBusinessEmail, hasEmailOnFile } from './publicEmailResearch'
-import { prospectRecipient } from '../../supabase/functions/_shared/recipientQuality'
+import { claimsWebsiteReport, prospectRecipient } from '../../supabase/functions/_shared/recipientQuality'
+
+describe('website report attachment detection', () => {
+  it.each([
+    "I've attached a two-page review.",
+    'The attached short review outlines a way to improve it.',
+    'We’ve attached a brief review with practical suggestions.',
+    'The attached short review sets out practical ways to improve.',
+    'Your website review is attached.',
+    'I am attaching the PDF.',
+  ])('detects an attachment claim in %s', text => {
+    expect(claimsWebsiteReport(text)).toBe(true)
+  })
+  it('does not claim an attachment when offering a review', () => {
+    expect(claimsWebsiteReport('Would you like a website review?')).toBe(false)
+  })
+})
 
 describe('automatic draft recipient', () => {
   it('uses the researched mailbox when no address was assigned', () => {
