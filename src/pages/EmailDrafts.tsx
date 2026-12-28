@@ -48,6 +48,14 @@ import {
   type AiEmailRewriteAction,
 } from '@/lib/emailAi'
 
+function explainSendError(error: string | undefined, fallback: string): string {
+  if (!error) return fallback
+  if (/domain is not verified/i.test(error) && /arlotech\.com\.ng/i.test(error)) {
+    return 'Resend rejected arlotech.com.ng for sending. Check both domain verification and the Enable sending switch in Resend. Sending is currently paused while the Spamhaus listing is addressed.'
+  }
+  return error
+}
+
 const MAX_OUTREACH_BATCH_SIZE = 50
 const MAX_SEND_REQUEST_SIZE = 10
 const MAX_AI_GENERATION_BATCH_SIZE = 10
@@ -1212,7 +1220,7 @@ export function EmailDraftsPage() {
         setManualBody('')
         setManualComplianceConfirmed(false)
       } else {
-        toast.error(result.error || 'The email was not sent.')
+        toast.error(explainSendError(result.error, 'The email was not sent.'))
       }
       await Promise.all([
         queryClient.invalidateQueries({ queryKey: ['/email-messages'] }),
@@ -2451,7 +2459,7 @@ export function EmailDraftsPage() {
                 )}
                 <span className="break-words">
                   <strong>{result.business_name}:</strong>{' '}
-                  {result.status === 'sent' ? 'Sent' : `${result.status} — ${result.error || 'Unknown error'}`}
+                  {result.status === 'sent' ? 'Sent' : `${result.status} — ${explainSendError(result.error, 'Unknown error')}`}
                   {result.tracking_error ? ` (sent, but tracking needs attention: ${result.tracking_error})` : ''}
                 </span>
               </p>
@@ -2679,7 +2687,7 @@ export function EmailDraftsPage() {
                   >
                     {draftSendResult.status === 'sent'
                       ? `Sent to ${draftSendResult.recipient_email || draftProspect?.email || 'recipient'}.${draftSendResult.tracking_error ? ` History warning: ${draftSendResult.tracking_error}` : ''}`
-                      : draftSendResult.error || `Email ${draftSendResult.status}.`}
+                      : explainSendError(draftSendResult.error, `Email ${draftSendResult.status}.`)}
                   </p>
                 )}
               </div>
